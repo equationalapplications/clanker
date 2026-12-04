@@ -46,6 +46,32 @@ const ALLOWLIST = {
     reason: '@expo/cli pins zod ^3.25.76; build-time CLI path only',
     added: '2026-10-25',
   },
+  // websocket-driver <0.8.1 — memory exhaustion via zero-length fragmented
+  // frames (GHSA-7487) and buffering after socket close (GHSA-v674). Fixed
+  // in 0.8.1 (published 2026-11-26, sub-gate until 2026-12-10). Tree holds
+  // 0.8.0 via the critical-alert bump (PR #986). Reach is dev/build tooling
+  // only (faye-websocket under metro / react-native dev middleware); no
+  // untrusted client frames at app runtime. Remove when websocket-driver
+  // >= 0.8.1 lands (bump at gate maturity).
+  'GHSA-7487-9gcw-9w8w': {
+    package: 'websocket-driver',
+    reason: 'fix in 0.8.1 is sub-gate until 2026-12-10; dev-tooling reach only',
+    added: '2026-12-04',
+  },
+  'GHSA-v674-7268-hvqh': {
+    package: 'websocket-driver',
+    reason: 'fix in 0.8.1 is sub-gate until 2026-12-10; dev-tooling reach only',
+    added: '2026-12-04',
+  },
+  // websocket-driver <0.8.2 — memory exhaustion via small fragment frames
+  // holding long-lived TCP read references. Fixed in 0.8.2 (published
+  // 2026-11-28, sub-gate until 2026-12-12). Same reach as GHSA-7487 above.
+  // Remove when websocket-driver >= 0.8.2 lands (bump at gate maturity).
+  'GHSA-j7r2-xppq-m353': {
+    package: 'websocket-driver',
+    reason: 'fix in 0.8.2 is sub-gate until 2026-12-12; dev-tooling reach only',
+    added: '2026-12-04',
+  },
 }
 
 const GITHUB_ADVISORY_URL = /GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}/i
