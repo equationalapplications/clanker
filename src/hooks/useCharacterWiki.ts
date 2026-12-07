@@ -14,10 +14,7 @@ import {
 } from '~/services/characterWikiQueue'
 import { wikiSync } from '~/services/apiClient'
 import type { WikiSyncBundle } from '~/services/apiClient'
-import {
-  mapFactSourceTypesForCloudSync,
-  mapFactSourceTypesFromCloud,
-} from '~/services/wikiSourceType'
+import { WIKI_SYNC_CAPABILITIES, fromCloudBundle, toCloudBundle } from '~/services/wikiSyncPayload'
 import { reportError } from '~/utilities/reportError'
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 60_000
@@ -210,18 +207,15 @@ export function useCharacterWiki(entityId: string) {
                 generatedAt: localDump.generatedAt,
                 entities: {
                   [cloudEntityId]: {
-                    facts: mapFactSourceTypesForCloudSync(
-                      localBundle.facts.map((f) => ({ ...f, entity_id: cloudEntityId })),
-                    ),
-                    tasks: localBundle.tasks.map((t) => ({ ...t, entity_id: cloudEntityId })),
-                    events: localBundle.events.map((e) => ({ ...e, entity_id: cloudEntityId })),
-                    edges:
-                      localBundle.edges?.map((e) => ({ ...e, entity_id: cloudEntityId })) ?? [],
+                    ...toCloudBundle(localBundle, cloudEntityId),
                     ontology,
                   } satisfies WikiSyncBundle,
                 },
               }
-              const result = await wikiSync({ dump: cloudDump })
+              const result = await wikiSync({
+                dump: cloudDump,
+                capabilities: WIKI_SYNC_CAPABILITIES,
+              })
               const remoteDump = result.data?.remoteDump
               if (!remoteDump) {
                 throw new Error('wikiSync returned without remoteDump in response data')
@@ -248,12 +242,7 @@ export function useCharacterWiki(entityId: string) {
               const remappedDump: MemoryDump = {
                 generatedAt: remoteDump.generatedAt,
                 entities: {
-                  [entityId]: {
-                    facts: mapFactSourceTypesFromCloud(cloudBundle.facts),
-                    tasks: cloudBundle.tasks,
-                    events: cloudBundle.events,
-                    edges: cloudBundle.edges?.map((e) => ({ ...e, entity_id: entityId })) ?? [],
-                  },
+                  [entityId]: fromCloudBundle(cloudBundle, entityId),
                 },
               }
               return remappedDump

@@ -267,6 +267,8 @@ describe('useCharacterWiki', () => {
     })
 
     const syncArg = mockWikiSync.mock.calls[0][0]
+    // Same wire contract as background sync: capable clients receive forgotten events.
+    expect(syncArg.capabilities).toEqual({ forgottenEvents: true })
     expect(syncArg.dump.entities['cloud-1'].edges).toEqual([
       {
         id: 'local-edge',
