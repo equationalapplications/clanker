@@ -1475,12 +1475,14 @@ test('wikiSync: caps live rows and tombstones separately', async () => {
     },
   })
   const live500 = Array.from({ length: 500 }, (_, i) => fact(i, false))
-  const dead500 = Array.from({ length: 500 }, (_, i) => fact(i, true))
-  await runSync(withFacts([...live500, ...dead500]))
+  // A burst of deletes (e.g. a document re-ingest) must not wedge sync: tombstones get a
+  // much larger cap than live rows.
+  const dead5000 = Array.from({ length: 5000 }, (_, i) => fact(i, true))
+  await runSync(withFacts([...live500, ...dead5000]))
   await assert.rejects(runSync(withFacts([...live500, fact(999, false)])), /more than 500 facts/)
   await assert.rejects(
-    runSync(withFacts([...dead500, fact(999, true)])),
-    /more than 500 deleted facts/,
+    runSync(withFacts([...dead5000, fact(9999, true)])),
+    /more than 5000 deleted facts/,
   )
 })
 

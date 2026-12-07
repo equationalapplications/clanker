@@ -125,6 +125,12 @@ const MAX_FACTS_PER_ENTITY = 500
 const MAX_TASKS_PER_ENTITY = 200
 const MAX_EVENTS_PER_ENTITY = 500
 const MAX_EDGES_PER_ENTITY = 500
+/**
+ * Upload cap for tombstones / forgotten events per kind. Far above the live caps: the
+ * device prunes them only after a successful sync, so rejecting a burst of deletes (a
+ * document re-ingest) would wedge every later sync. Hollow rows are a few hundred bytes.
+ */
+const MAX_MARKED_PER_ENTITY = 5000
 /** 30-day event retention window in milliseconds — matches runPrune retainEventsFor policy. */
 const WIKI_EVENTS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -363,7 +369,7 @@ function isMarked(item: unknown, marker: 'deleted_at' | 'forgotten_at'): boolean
   return value !== undefined && value !== null
 }
 
-/** Cap live rows and marked rows (tombstones / forgotten events) separately, `max` each. */
+/** Cap live rows at `max` and marked rows (tombstones / forgotten events) at MAX_MARKED_PER_ENTITY. */
 function assertWithinCaps(
   entityId: string,
   kind: 'facts' | 'tasks' | 'events',
@@ -379,11 +385,11 @@ function assertWithinCaps(
       `Entity "${entityId}" may not contain more than ${max} ${kind}.`,
     )
   }
-  if (marked > max) {
+  if (marked > MAX_MARKED_PER_ENTITY) {
     const what = marker === 'deleted_at' ? `deleted ${kind}` : `forgotten ${kind}`
     throw new HttpsError(
       'invalid-argument',
-      `Entity "${entityId}" may not contain more than ${max} ${what}.`,
+      `Entity "${entityId}" may not contain more than ${MAX_MARKED_PER_ENTITY} ${what}.`,
     )
   }
 }
@@ -601,9 +607,9 @@ export async function fetchMergedDump(
   // can reach this point.
   const arrayLiteral = sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(',')}]`)
 
-  // Facts and tasks rank live rows and tombstones in separate partitions, each capped,
-  // mirroring assertWithinCaps on the request side: tombstones are kept forever (#955),
-  // so a shared cap would let them crowd every live row out of the response.
+  // Facts and tasks rank live rows and tombstones in separate partitions, each capped at
+  // the live cap (newest tombstones first): tombstones are kept forever (#955), so a
+  // shared cap would let them crowd every live row out of the response.
   const [factResult, taskResult, eventResult, edgeResult, ontologyResult] = await Promise.all([
     db.execute<FactRow>(sql`
       WITH ranked AS (
@@ -791,11 +797,13 @@ export async function upsertWikiData(
               sourceType: sql`excluded.source_type`,
               lastAccessedAt: sql`excluded.last_accessed_at`,
               accessCount: sql`excluded.access_count`,
-              updatedAt: sql`excluded.updated_at`,
+              updatedAt: sql`GREATEST(excluded.updated_at, ${llmWikiEntries.updatedAt})`,
               deletedAt: sql`excluded.deleted_at`,
             },
-            // Last write wins, except a live row never revives a tombstone (core rule 13).
-            where: sql`excluded.updated_at > ${llmWikiEntries.updatedAt} AND (${llmWikiEntries.deletedAt} IS NULL OR excluded.deleted_at IS NOT NULL)`,
+            // Last write wins, except a live row never revives a tombstone (core rule 13),
+            // and an incoming tombstone always lands on a live row, even an older one: core
+            // importDump applies tombstones regardless of updated_at. updated_at never moves back.
+            where: sql`(excluded.deleted_at IS NOT NULL AND ${llmWikiEntries.deletedAt} IS NULL) OR (excluded.updated_at > ${llmWikiEntries.updatedAt} AND (${llmWikiEntries.deletedAt} IS NULL OR excluded.deleted_at IS NOT NULL))`,
           })
       }
 
@@ -838,12 +846,14 @@ export async function upsertWikiData(
               description: sql`excluded.description`,
               status: sql`excluded.status`,
               priority: sql`excluded.priority`,
-              updatedAt: sql`excluded.updated_at`,
+              updatedAt: sql`GREATEST(excluded.updated_at, ${llmWikiTasks.updatedAt})`,
               resolvedAt: sql`excluded.resolved_at`,
               deletedAt: sql`excluded.deleted_at`,
             },
-            // Last write wins, except a live row never revives a tombstone (core rule 13).
-            where: sql`excluded.updated_at > ${llmWikiTasks.updatedAt} AND (${llmWikiTasks.deletedAt} IS NULL OR excluded.deleted_at IS NOT NULL)`,
+            // Last write wins, except a live row never revives a tombstone (core rule 13),
+            // and an incoming tombstone always lands on a live row, even an older one: core
+            // importDump applies tombstones regardless of updated_at. updated_at never moves back.
+            where: sql`(excluded.deleted_at IS NOT NULL AND ${llmWikiTasks.deletedAt} IS NULL) OR (excluded.updated_at > ${llmWikiTasks.updatedAt} AND (${llmWikiTasks.deletedAt} IS NULL OR excluded.deleted_at IS NOT NULL))`,
           })
       }
 

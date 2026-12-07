@@ -95,18 +95,23 @@ function createCloud() {
         const cur = facts.get(f.id)
         const newer = !cur || f.updated_at > cur.updated_at
         const tombstoneWins = !cur || cur.deleted_at == null || f.deleted_at != null
-        if (newer && tombstoneWins) {
+        const deletesLive = !!cur && cur.deleted_at == null && f.deleted_at != null
+        if (deletesLive || (newer && tombstoneWins)) {
+          const updated_at = Math.max(f.updated_at, cur?.updated_at ?? 0)
           facts.set(
             f.id,
-            f.deleted_at == null ? f : { ...f, title: '', body: '', tags: [], source_ref: null },
+            f.deleted_at == null
+              ? f
+              : { ...f, updated_at, title: '', body: '', tags: [], source_ref: null },
           )
         }
       }
       for (const t of bundle.tasks) {
         const cur = tasks.get(t.id)
         if (
-          (!cur || t.updated_at > cur.updated_at) &&
-          (!cur || cur.deleted_at == null || t.deleted_at != null)
+          (!!cur && cur.deleted_at == null && t.deleted_at != null) ||
+          ((!cur || t.updated_at > cur.updated_at) &&
+            (!cur || cur.deleted_at == null || t.deleted_at != null))
         ) {
           tasks.set(t.id, t.deleted_at == null ? t : { ...t, description: '' })
         }
@@ -231,6 +236,22 @@ describe('wiki sync deletion propagation (#955)', () => {
         CLOUD,
       ),
     )
+    expect(cloud.facts.get('f1')?.deleted_at).not.toBeNull()
+    await ageTombstonesAndPrune()
+    await sync()
+    expect(await liveFactIds()).toEqual(['f2'])
+  })
+
+  it('a delete still lands when another device wrote a newer live copy first', async () => {
+    // Another device (or a fast clock) uploads a live f1 stamped after the local delete.
+    cloud.upsert(
+      toCloudBundle(
+        { facts: [fact('f1', Date.now() + 60_000)], tasks: [], events: [], edges: [] },
+        CLOUD,
+      ),
+    )
+    await wiki.forget(LOCAL, { entryId: 'f1' })
+    await sync()
     expect(cloud.facts.get('f1')?.deleted_at).not.toBeNull()
     await ageTombstonesAndPrune()
     await sync()
