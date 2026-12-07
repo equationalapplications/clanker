@@ -130,7 +130,8 @@ Verify with `information_schema.columns`, not the runner's exit code.
    Cloud Run traffic landed on the new revision. Old clients are unaffected: they send no
    tombstones and receive no forgotten events.
 3. Apply 0032 (backfill), with explicit go-ahead.
-4. Ship the client by OTA (JS-only; runtimeVersion unchanged). From then on, deletes propagate.
+4. Ship the client in the 35.0.0 store builds (TestFlight and Play internal, then production). Not
+   by OTA: 35.0.0 changes native dependencies. From then on, deletes propagate.
 
 Deletes made before the client update stay lost: their tombstones were never uploaded and may
 already be pruned. Facts deleted in the last 3 days still upload on the first new sync.

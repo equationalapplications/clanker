@@ -8,7 +8,8 @@
 -- Not reversible: run with the automatic pre-backup (`npm run deploy:migrations`) and
 -- only with explicit go-ahead. Idempotent: re-running matches no further rows.
 --
--- Independent of 0031; may be applied before or after the code deploy.
+-- Independent of 0031 at the SQL level, but operationally it runs last: after 0031, both
+-- deploys (functions, cloud-agent) and their verification, per the spec's rollout order.
 --
 -- Spec: docs/superpowers/specs/2026-12-07-wiki-deletion-propagation-design.md
 

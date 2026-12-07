@@ -38,14 +38,13 @@ Today a document attached in chat is handed to the wiki engine's
 model to turn the document into facts, and only those facts can be found
 afterwards.
 
-The engine is planned to gain a source store: a document's text kept as
-it is, indexed, and searched with no model call (`expo-llm-wiki`
+The engine now has a source store: a document's text kept as it is,
+read back with no model call (`storeSource()` and `getStoredSource()`,
+in the pinned `@equationalapplications/core-llm-wiki` 9.23.0; `expo-llm-wiki`
 `docs/ROADMAP.md`, step 4, tracked as
 [equationalapplications/expo-llm-wiki#390](https://github.com/equationalapplications/expo-llm-wiki/issues/390)).
-The engine's first three steps have shipped, so the store is its next
-step.
 
-This step moves the attach path to that store once it exists. An attached
+This step moves the attach path to that store. An attached
 document is then findable at once, with no model call.
 
 _Engine scope (owner ruling, 2026-11-14):_ the store only. The engine
@@ -77,8 +76,8 @@ The spec must say:
 - what, if anything, a search of sources costs in credits. This is not
   decided; converting a document to text already is.
 
-_Gate:_ the engine release that ships the source store; then this
-repository's spec; then the engine bump.
+_Gate:_ this repository's spec, recording the decisions above. The
+engine already ships the store, so no engine release is waited on.
 
 _Why here:_ its only outside dependency is the engine; the spec this
 repository writes and the engine bump are inside the step itself. It is
