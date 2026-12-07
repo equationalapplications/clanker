@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HttpsError, CallableRequest } from 'firebase-functions/v2/https'
 
-import { wikiSyncHandler, MemoryDump } from './wikiSync.js'
+import {
+  wikiSyncHandler,
+  MemoryDump,
+  hollowDeletedForStorage,
+  parseCapabilities,
+} from './wikiSync.js'
 import { userRepository } from './services/userRepository.js'
 type UserRecord = NonNullable<Awaited<ReturnType<typeof userRepository.findUserByFirebaseUid>>>
 
@@ -1339,4 +1344,165 @@ test('wikiSync: rejects an ontology bundle with an invalid mode', async () => {
       return true
     },
   )
+})
+
+// ---------------------------------------------------------------------------
+// Deletion propagation (#955): docs/superpowers/specs/2026-12-07-wiki-deletion-propagation-design.md
+// ---------------------------------------------------------------------------
+
+type Row = Record<string, unknown>
+type MutableBundle = { facts: Row[]; tasks: Row[]; events: Row[] }
+
+function deletionDump() {
+  const dump = buildDump()
+  const bundle = dump.entities[TEST_ENTITY_UUID] as unknown as MutableBundle
+  bundle.facts.push({
+    id: 'fact-dead',
+    entity_id: TEST_ENTITY_UUID,
+    title: '',
+    body: '',
+    confidence: 'inferred',
+    tags: [],
+    source_ref: null,
+    source_hash: null,
+    created_at: 1000000,
+    updated_at: 1000005,
+    deleted_at: 1000005,
+  })
+  bundle.tasks.push({
+    id: 'task-dead',
+    entity_id: TEST_ENTITY_UUID,
+    description: '',
+    status: 'pending',
+    priority: 1,
+    created_at: 1000000,
+    updated_at: 1000005,
+    resolved_at: null,
+    deleted_at: 1000005,
+  })
+  bundle.events.push({
+    id: 'event-forgotten',
+    entity_id: TEST_ENTITY_UUID,
+    event_type: 'observation',
+    summary: '',
+    created_at: 1000000,
+    forgotten_at: 1000005,
+  })
+  return dump
+}
+
+async function runSync(data: unknown) {
+  const auth = buildAuth()
+  const user = buildUser(auth)
+  let stored: MemoryDump | undefined
+  const fetchCalls: unknown[][] = []
+  await wikiSyncHandler({ auth, data } as CallableRequest, {
+    upsertData: async (dump) => {
+      stored = dump
+    },
+    validateEntityOwnership: async () => {},
+    fetchMergedDump: async (...args) => {
+      fetchCalls.push(args)
+      return { generatedAt: Date.now(), entities: {} }
+    },
+    getUser: async () => user,
+    creditService: defaultCreditService,
+  })
+  return { stored: stored!, fetchCalls }
+}
+
+test('wikiSync: accepts hollow tombstones and forgotten events (blank text allowed)', async () => {
+  const { stored } = await runSync({ dump: deletionDump() })
+  const bundle = stored.entities[TEST_ENTITY_UUID]
+  assert.equal(bundle.facts.find((f) => f.id === 'fact-dead')?.deleted_at, 1000005)
+  assert.equal(bundle.events.find((e) => e.id === 'event-forgotten')?.forgotten_at, 1000005)
+})
+
+test('wikiSync: still rejects blank text on live rows', async () => {
+  const dump = buildDump()
+  ;(dump.entities[TEST_ENTITY_UUID].facts[0] as Record<string, unknown>).title = ''
+  await assert.rejects(runSync({ dump }), (err: unknown) => err instanceof HttpsError)
+  const dump2 = buildDump()
+  ;(dump2.entities[TEST_ENTITY_UUID].events[0] as Record<string, unknown>).summary = ''
+  await assert.rejects(runSync({ dump: dump2 }), (err: unknown) => err instanceof HttpsError)
+})
+
+test('wikiSync: rejects a non-integer forgotten_at', async () => {
+  const dump = deletionDump()
+  ;(dump.entities[TEST_ENTITY_UUID].events[1] as Record<string, unknown>).forgotten_at = 1.5
+  await assert.rejects(runSync({ dump }), /forgotten_at must be an integer or null/)
+})
+
+test('wikiSync: hollows tombstone text server-side even when a client sends it', async () => {
+  const dump = deletionDump()
+  const bundle = dump.entities[TEST_ENTITY_UUID] as unknown as MutableBundle
+  Object.assign(bundle.facts[1], {
+    title: 'secret',
+    body: 'secret',
+    tags: ['x'],
+    source_ref: 'doc',
+  })
+  bundle.tasks[1].description = 'secret'
+  bundle.events[1].summary = 'secret'
+  const { stored } = await runSync({ dump })
+  const out = stored.entities[TEST_ENTITY_UUID]
+  const dead = out.facts.find((f) => f.id === 'fact-dead')!
+  assert.deepEqual([dead.title, dead.body, dead.tags, dead.source_ref], ['', '', [], null])
+  assert.equal(out.tasks.find((t) => t.id === 'task-dead')?.description, '')
+  assert.equal(out.events.find((e) => e.id === 'event-forgotten')?.summary, '')
+  // Live rows are untouched.
+  assert.equal(out.facts.find((f) => f.id === 'fact-1')?.body, 'Some body')
+  assert.ok(!JSON.stringify(stored).includes('secret'))
+})
+
+test('wikiSync: caps live rows and tombstones separately', async () => {
+  const fact = (i: number, deleted: boolean) => ({
+    id: `f-${deleted ? 'd' : 'l'}-${i}`,
+    entity_id: TEST_ENTITY_UUID,
+    title: deleted ? '' : 'T',
+    body: deleted ? '' : 'B',
+    confidence: 'inferred',
+    tags: [],
+    created_at: 1,
+    updated_at: 2,
+    deleted_at: deleted ? 2 : null,
+  })
+  const withFacts = (facts: unknown[]) => ({
+    dump: {
+      generatedAt: Date.now(),
+      entities: { [TEST_ENTITY_UUID]: { facts, tasks: [], events: [] } },
+    },
+  })
+  const live500 = Array.from({ length: 500 }, (_, i) => fact(i, false))
+  const dead500 = Array.from({ length: 500 }, (_, i) => fact(i, true))
+  await runSync(withFacts([...live500, ...dead500]))
+  await assert.rejects(runSync(withFacts([...live500, fact(999, false)])), /more than 500 facts/)
+  await assert.rejects(
+    runSync(withFacts([...dead500, fact(999, true)])),
+    /more than 500 deleted facts/,
+  )
+})
+
+test('wikiSync: forgotten events are returned only to forgottenEvents clients', async () => {
+  const legacy = await runSync({ dump: buildDump() })
+  assert.deepEqual(legacy.fetchCalls[0][2], { includeForgottenEvents: false })
+  const capable = await runSync({ dump: buildDump(), capabilities: { forgottenEvents: true } })
+  assert.deepEqual(capable.fetchCalls[0][2], { includeForgottenEvents: true })
+})
+
+test('parseCapabilities: anything but forgottenEvents === true is a legacy client', () => {
+  assert.deepEqual(parseCapabilities({}), { forgottenEvents: false })
+  assert.deepEqual(parseCapabilities({ capabilities: { forgottenEvents: 'yes' } }), {
+    forgottenEvents: false,
+  })
+  assert.deepEqual(parseCapabilities(null), { forgottenEvents: false })
+  assert.deepEqual(parseCapabilities({ capabilities: { forgottenEvents: true } }), {
+    forgottenEvents: true,
+  })
+})
+
+test('hollowDeletedForStorage: leaves live rows and other bundle fields as they are', () => {
+  const dump = buildDump() as unknown as MemoryDump
+  const out = hollowDeletedForStorage(dump)
+  assert.deepEqual(out, dump)
 })
