@@ -23,6 +23,15 @@ jest.mock('@equationalapplications/expo-llm-wiki', () => ({
 jest.mock('~/services/apiClient', () => ({
   wikiSync: jest.fn(),
 }))
+// The mock actor below is not an xstate observable; resolve waitFor against its snapshot.
+jest.mock('xstate', () => ({
+  ...jest.requireActual('xstate'),
+  waitFor: jest.fn(async (actor: any, predicate: (snap: any) => boolean) => {
+    const snap = actor.getSnapshot()
+    if (!predicate(snap)) throw new Error('waitFor: predicate not met')
+    return snap
+  }),
+}))
 
 import { act, renderHook } from '@testing-library/react'
 import {
@@ -53,11 +62,13 @@ describe('useCharacterWiki', () => {
   const createMockActor = ({
     lastReadResult = { facts: [], tasks: [], events: [] },
     lastIngestResult = { truncated: false, chunks: 7 },
+    initialState = 'idle',
   }: {
     lastReadResult?: { facts: unknown[]; tasks: unknown[]; events: unknown[] }
     lastIngestResult?: { truncated: boolean; chunks: number }
+    initialState?: string
   } = {}) => {
-    let state = 'idle'
+    let state = initialState
     let status = { ingesting: false, librarian: false, heal: false }
     let callback: ((snap: any) => void) | null = null
 
@@ -79,6 +90,10 @@ describe('useCharacterWiki', () => {
         return { unsubscribe: jest.fn() }
       }),
       send: jest.fn().mockImplementation((event) => {
+        if (event.type === 'RETRY') {
+          state = 'idle'
+          callback?.(snapshot(state))
+        }
         if (event.type === 'INGEST') {
           state = 'ingesting'
           status = { ingesting: true, librarian: false, heal: false }
@@ -332,6 +347,34 @@ describe('useCharacterWiki', () => {
       { node_types: [{ type: 'person', description: 'a person' }], edge_types: [] },
       { mode: 'emergent' },
     )
+  })
+
+  test('sync leaves a lingering error state with RETRY before sending SYNC', async () => {
+    mockUseWiki.mockReturnValue({
+      getOntologyManifest: jest.fn().mockResolvedValue(null),
+      setOntologyManifest: jest.fn().mockResolvedValue(undefined),
+    } as any)
+    const mockActor = createMockActor({ initialState: 'error' })
+    mockGetOrSpawn.mockReturnValue(mockActor)
+    mockWikiSync.mockResolvedValue({
+      data: {
+        remoteDump: {
+          generatedAt: 2000,
+          entities: { 'cloud-1': { facts: [], tasks: [], events: [], edges: [] } },
+        },
+      },
+    } as any)
+
+    const { result } = await renderHook(() => useCharacterWiki('char1'))
+    let outcome: any
+    await act(async () => {
+      outcome = await result.current.sync('cloud-1')
+    })
+
+    const sent = mockActor.send.mock.calls.map(([e]: any[]) => e.type)
+    expect(sent.slice(0, 2)).toEqual(['RETRY', 'SYNC'])
+    expect(outcome.success).toBe(true)
+    expect(mockWikiSync).toHaveBeenCalledTimes(1)
   })
 
   test('awaitPendingWikiWrites resolves immediately when no writes are queued', async () => {

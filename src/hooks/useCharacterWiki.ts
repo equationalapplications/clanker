@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { waitFor } from 'xstate'
 import {
   useWiki,
   WikiBusyError,
@@ -185,6 +186,15 @@ export function useCharacterWiki(entityId: string) {
       const failureMessage = 'Failed to sync memory. Check your connection and try again.'
       try {
         await runSerialized('syncing', async () => {
+          // Leave a lingering error state first, as wikiOrchestrator.syncAll does: otherwise
+          // SYNC is queued behind it, waitForActorOperation rejects at once with the stale
+          // error, and the queued sync still runs (and spends a credit) unobserved.
+          if (actor.getSnapshot().matches('error')) {
+            actor.send({ type: 'RETRY' })
+            await waitFor(actor, (snap) => snap.matches('idle'), {
+              timeout: DEFAULT_OPERATION_TIMEOUT_MS,
+            })
+          }
           actor.send({
             type: 'SYNC',
             runRemoteSync: async (localDump) => {
