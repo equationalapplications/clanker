@@ -15,18 +15,18 @@
     "deploy": "bash scripts/deploy.sh"
   },
   "dependencies": {
-    "@equationalapplications/core-llm-tools": "^8.0.2",
-    "@equationalapplications/core-llm-wiki": "^8.0.2",
+    "@equationalapplications/core-llm-tools": "9.23.0",
+    "@equationalapplications/core-llm-wiki": "9.23.0",
     "@google-cloud/cloud-sql-connector": "^1.12.1",
-    "@google/adk": "^2.3.0",
-    "@google/genai": "^2.32.0",
+    "@google/adk": "^2.4.0",
+    "@google/genai": "^3.0.0",
     "cors": "^2.8.6",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
-    "express-rate-limit": "^8.7.2",
+    "express-rate-limit": "^8.7.3",
     "firebase-admin": "^14.5.0",
     "pg": "^8.23.1",
-    "ws": "^8.22.1",
+    "ws": "^8.22.2",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -36,7 +36,7 @@
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "@types/ws": "^8.18.2",
-    "supertest": "^7.3.1",
+    "supertest": "^7.3.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   },
