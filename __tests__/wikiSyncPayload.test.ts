@@ -62,6 +62,18 @@ describe('wikiSyncPayload', () => {
       expect(derived).not.toHaveProperty(key)
     }
     expect(hollowTask({ id: 't', description: 'd', deleted_at: 5 } as any).description).toBe('')
+    const okfTask = hollowTask({
+      id: 't',
+      description: 'd',
+      deleted_at: 5,
+      okf_extra: { notes: 'private' },
+      okf_sources: [{ ref: 'x' }],
+      stale_after_raw: '30d',
+    } as any)
+    expect(JSON.stringify(okfTask)).not.toContain('private')
+    for (const key of ['okf_extra', 'okf_sources', 'stale_after_raw']) {
+      expect(okfTask).not.toHaveProperty(key)
+    }
     expect(hollowEvent({ id: 'e', summary: 's', forgotten_at: 5 } as any)).toMatchObject({
       summary: '',
       forgotten_at: 5,
