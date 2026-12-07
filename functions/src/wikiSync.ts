@@ -607,9 +607,9 @@ export async function fetchMergedDump(
   // can reach this point.
   const arrayLiteral = sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(',')}]`)
 
-  // Facts and tasks rank live rows and tombstones in separate partitions, each capped at
-  // the live cap (newest tombstones first): tombstones are kept forever (#955), so a
-  // shared cap would let them crowd every live row out of the response.
+  // Live rows and tombstones (facts, tasks) or forget markers (events) rank in separate
+  // partitions, each capped at the live cap: tombstones are kept forever (#955), so a
+  // shared cap would let them crowd every live row out of the response, or the reverse.
   const [factResult, taskResult, eventResult, edgeResult, ontologyResult] = await Promise.all([
     db.execute<FactRow>(sql`
       WITH ranked AS (
@@ -641,7 +641,7 @@ export async function fetchMergedDump(
       WITH ranked AS (
         SELECT *,
           ROW_NUMBER() OVER (
-            PARTITION BY entity_id
+            PARTITION BY entity_id, (forgotten_at IS NULL)
             ORDER BY created_at DESC
           ) AS rn
         FROM llm_wiki_events
