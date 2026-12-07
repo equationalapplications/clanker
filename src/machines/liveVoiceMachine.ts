@@ -8,9 +8,11 @@ import { getWiki } from '~/services/wikiService'
 import type { Wiki } from '~/services/wikiService'
 import { wikiSync } from '~/services/apiClient'
 import {
-  mapFactSourceTypesForCloudSync,
-  mapFactSourceTypesFromCloud,
-} from '~/services/wikiSourceType'
+  CLOUD_SYNC_EXPORT_OPTIONS,
+  WIKI_SYNC_CAPABILITIES,
+  fromCloudBundle,
+  toCloudBundle,
+} from '~/services/wikiSyncPayload'
 import type { WikiSyncDump } from '~/services/apiClient'
 import { saveAIMessage, sendMessage, resolveCreatedAtMs } from '~/database/messageDatabase'
 import { getCloudAgentBaseUrl, resolveCloudAgentCharacterId } from '../../shared/localCloudAgent'
@@ -502,57 +504,23 @@ export const liveVoiceMachine = createMachine(
           const wiki = getWiki()
           if (!wiki) throw new Error('Wiki not initialized')
 
-          const localDump = await wiki.exportDump([input.characterId])
-          const localBundle = localDump.entities[input.characterId] ?? {
-            facts: [],
-            tasks: [],
-            events: [],
-            edges: [],
-          }
-
+          // Tombstones included so deletes reach the cloud (#955); hollowed in toCloudBundle.
+          const localDump = await wiki.exportDump([input.characterId], CLOUD_SYNC_EXPORT_OPTIONS)
           const cloudDump: WikiSyncDump = {
             generatedAt: localDump.generatedAt,
-            entities: {
-              [cloudId]: {
-                facts: mapFactSourceTypesForCloudSync(
-                  (localBundle.facts ?? []).map((f) => ({ ...f, entity_id: cloudId })),
-                ),
-                tasks: (localBundle.tasks ?? []).map((t) => ({ ...t, entity_id: cloudId })),
-                events: (localBundle.events ?? []).map((e) => ({ ...e, entity_id: cloudId })),
-                edges: (localBundle.edges ?? []).map((e) => ({ ...e, entity_id: cloudId })),
-              },
-            },
+            entities: { [cloudId]: toCloudBundle(localDump.entities[input.characterId], cloudId) },
           }
 
-          const result = await wikiSync({ dump: cloudDump })
+          const result = await wikiSync({ dump: cloudDump, capabilities: WIKI_SYNC_CAPABILITIES })
           const remoteDump = result.data.remoteDump
           if (remoteDump && Object.keys(remoteDump.entities ?? {}).length > 0) {
-            const cloudBundle = remoteDump.entities[cloudId] ?? {
-              facts: [],
-              tasks: [],
-              events: [],
-              edges: [],
-            }
             const mappedDump = {
               generatedAt: remoteDump.generatedAt,
               entities: {
-                [input.characterId]: {
-                  facts: mapFactSourceTypesFromCloud(
-                    (cloudBundle.facts ?? []).map((f) => ({ ...f, entity_id: input.characterId })),
-                  ),
-                  tasks: (cloudBundle.tasks ?? []).map((t) => ({
-                    ...t,
-                    entity_id: input.characterId,
-                  })),
-                  events: (cloudBundle.events ?? []).map((e) => ({
-                    ...e,
-                    entity_id: input.characterId,
-                  })),
-                  edges: (cloudBundle.edges ?? []).map((e) => ({
-                    ...e,
-                    entity_id: input.characterId,
-                  })),
-                },
+                [input.characterId]: fromCloudBundle(
+                  remoteDump.entities[cloudId],
+                  input.characterId,
+                ),
               },
             }
             await importDumpWithBusyRetry(

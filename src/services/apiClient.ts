@@ -38,6 +38,12 @@ export type WikiSyncDump = Omit<MemoryDump, 'entities'> & {
 
 export interface WikiSyncRequest {
   dump: WikiSyncDump
+  /**
+   * What this client can import. `forgottenEvents`: the client's core understands
+   * `events.forgotten_at`, so the server may return forgotten (hollow) events. Older
+   * clients would insert them as live, empty events, so the server withholds them.
+   */
+  capabilities?: { forgottenEvents?: boolean }
 }
 
 export interface WikiSyncResponse {

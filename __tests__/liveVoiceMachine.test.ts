@@ -205,7 +205,7 @@ describe('liveVoiceMachine', () => {
 
     expect(awaitPendingWikiWrites).toHaveBeenCalledWith('char1')
     expect(buildLiveChatHandoff).toHaveBeenCalledWith('char1', 'user1')
-    expect(wiki.exportDump).toHaveBeenCalledWith(['char1'])
+    expect(wiki.exportDump).toHaveBeenCalledWith(['char1'], { includeForgotten: true })
     expect(wikiSync).toHaveBeenCalled()
     expect(actor.getSnapshot().context.memoryQuery).toBe('recent question')
     expect(actor.getSnapshot().context.recentChatContext).toBe(
