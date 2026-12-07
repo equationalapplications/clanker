@@ -38,12 +38,14 @@ Per-action costs. Firebase text/chat paths charge **per round-trip** (a multi-to
 | Embeddings                         | `generateEmbedding`                                                         | 100 / 50,000 characters (`Math.ceil`)           | Yes                                                                       |
 | Wiki LLM / sync, memory write/heal | `wikiLlm`, `wikiSync`, `memoryWrite`, `memoryHeal`                          | 100 each                                        | Yes                                                                       |
 | Agent turn (text)                  | cloud-agent `/agent/stream` (primary) and `POST /agent/run` (HTTP fallback) | 100 / internal tool-call loop iteration, max 5  | Yes (only Power actually spent this turn)                                 |
-| Live voice                         | cloud-agent `/agent/live`                                                   | 500 at connect (after 1s grace), then 500 / 60s | Hang-up within 1s of connect is free; partial minute after that is billed |
+| Live voice                         | cloud-agent `/agent/live`                                                   | 200 at connect (after 1s grace), then 200 / 60s | Hang-up within 1s of connect is free; partial minute after that is billed |
 | Scheduler trigger                  | cloud-agent scheduler-trigger                                               | 100 (deduped)                                   | Yes                                                                       |
 | Proactive wake-up                  | cloud-agent /agent/proactive-wakeup                                         | 100 (deduped by run_key)                        | Yes                                                                       |
 | `browser_action` tool              | contextual                                                                  | Voice: 100; Text: pre-billed (skipped)          | See Browser Action Billing                                                |
 
-**Live voice connect gate:** a session requires a balance of **≥ 500** to start (enforced by both the client and the server). The first 500‑Power spend fires ~1 second after connect (`makeBillingController`'s grace delay) — a call ended within that grace window is free; anything longer is billed 500 Power immediately, then 500 more every 60 seconds.
+**Live voice connect gate:** a session requires a balance of **≥ 200** to start (enforced by both the client and the server). The first 200‑Power spend fires ~1 second after connect (`makeBillingController`'s grace delay) — a call ended within that grace window is free; anything longer is billed 200 Power immediately, then 200 more every 60 seconds.
+
+**Live voice model and cost controls (Dec 2026):** live voice runs on `gemini-3.8-live` in `us-central1` (`cloud-agent/src/constants/live.ts`; `gemini-live-2.5-flash-native-audio` retired Dec 13, 2026). The Live API re-bills the whole session context on every turn, so the session uses context window compression (trigger 16,000 tokens, sliding window 8,000) to cap per-turn cost. Each call logs one `[live usage] session cost` line with per-modality tokens, an estimated USD cost and cost per billed minute — use it to confirm voice stays below ~$0.08/min before lowering the price further.
 
 ---
 

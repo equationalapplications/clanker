@@ -63,7 +63,11 @@ const mockCreditService = {
 type MockGeminiSession = {
   sendRealtimeInput: (i: { audio: { data: string; mimeType: string } }) => void
   sendToolResponse: (r: {
-    functionResponses: Array<{ id: string; name: string; response: { output: unknown } }>
+    functionResponses: Array<{
+      id: string
+      name: string
+      response: { output: unknown; status?: string; retryable?: boolean }
+    }>
   }) => void
   close: () => void
 }
@@ -71,7 +75,11 @@ type MockGeminiSession = {
 function makeMockLiveConnect() {
   const realtimeInputs: Array<{ audio: { data: string; mimeType: string } }> = []
   const toolResponses: Array<{
-    functionResponses: Array<{ id: string; name: string; response: { output: unknown } }>
+    functionResponses: Array<{
+      id: string
+      name: string
+      response: { output: unknown; status?: string; retryable?: boolean }
+    }>
   }> = []
   let _onmessage: ((msg: unknown) => void) | null = null
   let _onclose: (() => void) | null = null
@@ -358,9 +366,9 @@ test('one credit at open closes with 4402', async () => {
   await close()
 })
 
-test('499 credits at open closes with 4402 (below new gate)', async () => {
+test('199 credits at open closes with 4402 (below the 200 gate)', async () => {
   const db = makeMockDb([[mockUser]])
-  const cs = { ...mockCreditService, getBalance: async () => 499 }
+  const cs = { ...mockCreditService, getBalance: async () => 199 }
   const mock = makeMockLiveConnect()
   const { server, close } = createLiveTestServer({
     db,
@@ -387,9 +395,9 @@ test('499 credits at open closes with 4402 (below new gate)', async () => {
   await close()
 })
 
-test('500 credits at open allows the session to proceed', async () => {
+test('200 credits at open allows the session to proceed', async () => {
   const db = makeMockDb([[mockUser], [mockCharacter]])
-  const cs = { ...mockCreditService, getBalance: async () => 500 }
+  const cs = { ...mockCreditService, getBalance: async () => 200 }
   const mock = makeMockLiveConnect()
   const { server, close } = createLiveTestServer({
     db,
@@ -410,7 +418,7 @@ test('500 credits at open allows the session to proceed', async () => {
       const msg = JSON.parse(data.toString()) as { type: string; remainingCredits?: number }
       if (msg.type === 'session_ready') {
         clearTimeout(timeout)
-        assert.equal(msg.remainingCredits, 500)
+        assert.equal(msg.remainingCredits, 200)
         ws.close()
         resolve()
       }
@@ -627,6 +635,12 @@ test('toolCall triggers tool_start, executor, sendToolResponse, tool_end in orde
         assert.equal(mock.toolResponses.length, 1)
         assert.equal(mock.toolResponses[0]!.functionResponses[0]!.id, 'call-1')
         assert.equal(mock.toolResponses[0]!.functionResponses[0]!.name, 'get_current_time')
+        const response = mock.toolResponses[0]!.functionResponses[0]!.response as {
+          status?: string
+          retryable?: boolean
+        }
+        assert.equal(response.status, 'ok')
+        assert.equal(response.retryable, false)
         assert.deepEqual(events, ['start:get_current_time', 'end:get_current_time'])
         ws.close()
         resolve()
@@ -888,6 +902,113 @@ test('liveConnect config includes googleSearch alongside functionDeclarations', 
     })
     ws.on('error', reject)
   })
+
+  await close()
+})
+
+test('liveConnect uses gemini-3.8-live with a sliding context window', async () => {
+  const db = makeMockDb([[mockUser], [mockCharacter]])
+  const mock = makeMockLiveConnect()
+  const { server, close } = createLiveTestServer({
+    db,
+    creditService: mockCreditService,
+    verifyToken: async () => ({ uid: 'uid' }),
+    liveConnect: mock.connect,
+    billingIntervalMs: 60_000,
+  })
+  const port = await listen(server)
+
+  await new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
+    const timeout = setTimeout(() => reject(new Error('test timeout')), 5000)
+    ws.on('open', () => {
+      ws.send(JSON.stringify({ type: 'auth', token: 'valid', characterId: CHAR_UUID }))
+    })
+    ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString()) as { type: string }
+      if (msg.type === 'session_ready') {
+        clearTimeout(timeout)
+        const cfg = mock.getLastConnectConfig() as {
+          model?: string
+          config?: {
+            contextWindowCompression?: {
+              triggerTokens?: string
+              slidingWindow?: { targetTokens?: string }
+            }
+          }
+        }
+        assert.equal(cfg.model, 'gemini-3.8-live')
+        assert.equal(cfg.config?.contextWindowCompression?.triggerTokens, '16000')
+        assert.equal(cfg.config?.contextWindowCompression?.slidingWindow?.targetTokens, '8000')
+        ws.close()
+        resolve()
+      }
+    })
+    ws.on('error', reject)
+  })
+
+  await close()
+})
+
+test('logs one per-call usage summary with estimated cost on close', async () => {
+  const db = makeMockDb([[mockUser], [mockCharacter]])
+  const mock = makeMockLiveConnect()
+  const { server, close } = createLiveTestServer({
+    db,
+    creditService: mockCreditService,
+    verifyToken: async () => ({ uid: 'uid' }),
+    liveConnect: mock.connect,
+    billingIntervalMs: 60_000,
+  })
+  const port = await listen(server)
+
+  const logged: string[] = []
+  const originalLog = console.log
+  console.log = (...args: unknown[]) => {
+    if (typeof args[0] === 'string' && args[0].includes('[live usage]')) logged.push(args[0])
+  }
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`)
+      const timeout = setTimeout(() => reject(new Error('test timeout')), 5000)
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ type: 'auth', token: 'valid', characterId: CHAR_UUID }))
+      })
+      ws.on('message', (data) => {
+        const msg = JSON.parse(data.toString()) as { type: string }
+        if (msg.type === 'session_ready') {
+          mock.triggerMessage({
+            usageMetadata: {
+              promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 1_000_000 }],
+              responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 100_000 }],
+            },
+          })
+          ws.close()
+        }
+      })
+      ws.on('close', () => {
+        clearTimeout(timeout)
+        setTimeout(resolve, 50)
+      })
+      ws.on('error', reject)
+    })
+  } finally {
+    console.log = originalLog
+  }
+
+  assert.equal(logged.length, 1)
+  const entry = JSON.parse(logged[0]!) as {
+    model: string
+    turns: number
+    estimatedCostUsd: number
+    powerPerMinute: number
+  }
+  assert.equal(entry.model, 'gemini-3.8-live')
+  assert.equal(entry.turns, 1)
+  // 1M audio-in at $3 + 100k audio-out at $12 = $4.20
+  assert.equal(entry.estimatedCostUsd, 4.2)
+  assert.equal(entry.powerPerMinute, 200)
 
   await close()
 })
