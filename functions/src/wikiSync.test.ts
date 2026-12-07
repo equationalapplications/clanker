@@ -1541,10 +1541,14 @@ test('liveIdsInDump: collects live fact and task ids across entities, skipping t
           { id: 'f2', deleted_at: 5 },
         ],
         tasks: [{ id: 't1' }],
-        events: [],
+        events: [{ id: 'e1' }, { id: 'e2', forgotten_at: 3 }],
       },
       b: { facts: [{ id: 'f3' }], tasks: [{ id: 't2', deleted_at: 7 }], events: [] },
     },
   } as unknown as MemoryDump
-  assert.deepEqual(liveIdsInDump(dump), { liveFactIds: ['f1', 'f3'], liveTaskIds: ['t1'] })
+  assert.deepEqual(liveIdsInDump(dump), {
+    liveFactIds: ['f1', 'f3'],
+    liveTaskIds: ['t1'],
+    liveEventIds: ['e1'],
+  })
 })

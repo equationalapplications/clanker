@@ -109,17 +109,25 @@ interface FetchMergedDumpOptions {
    */
   liveFactIds?: string[]
   liveTaskIds?: string[]
+  /** Event ids the client just uploaded live; their forget markers are returned uncapped. */
+  liveEventIds?: string[]
 }
 
 /** Live (non-deleted) fact and task ids in an upload, for {@link FetchMergedDumpOptions}. */
-export function liveIdsInDump(dump: MemoryDump): { liveFactIds: string[]; liveTaskIds: string[] } {
+export function liveIdsInDump(dump: MemoryDump): {
+  liveFactIds: string[]
+  liveTaskIds: string[]
+  liveEventIds: string[]
+} {
   const liveFactIds: string[] = []
   const liveTaskIds: string[] = []
+  const liveEventIds: string[] = []
   for (const bundle of Object.values(dump.entities)) {
     for (const f of bundle.facts ?? []) if (f.deleted_at == null) liveFactIds.push(f.id)
     for (const t of bundle.tasks ?? []) if (t.deleted_at == null) liveTaskIds.push(t.id)
+    for (const e of bundle.events ?? []) if (e.forgotten_at == null) liveEventIds.push(e.id)
   }
-  return { liveFactIds, liveTaskIds }
+  return { liveFactIds, liveTaskIds, liveEventIds }
 }
 
 /**
@@ -690,7 +698,9 @@ export async function fetchMergedDump(
           AND created_at >= ${retentionCutoff}
           ${opts.includeForgottenEvents ? sql`` : sql`AND forgotten_at IS NULL`}
       )
-      SELECT * FROM ranked WHERE rn <= ${MAX_EVENTS_PER_ENTITY}
+            SELECT * FROM ranked
+      WHERE rn <= ${MAX_EVENTS_PER_ENTITY}
+        OR (forgotten_at IS NOT NULL AND ${idIn(opts.liveEventIds)})
     `),
     db.execute<EdgeRow>(sql`
       WITH ranked AS (
