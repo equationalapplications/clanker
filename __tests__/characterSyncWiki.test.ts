@@ -16,6 +16,7 @@ function makeBackfillResult(
     scanned: 0,
     typed: 0,
     failedValidation: 0,
+    abstained: 0,
     edgesAdded: 0,
     remaining: 0,
     deferred: 0,
