@@ -45,7 +45,7 @@ librarian would read it again. This was not reproduced, because it needs a seede
 
 ## Non-goals (rest of #955, separate changes)
 
-- The 30-day purge of server tombstones (scheduled function, retention number). See §8.
+- Purging server tombstones: ruled out (§7). Hollow tombstones are kept indefinitely.
 - Delete copy ("permanently removed"), the local-store wipe on account deletion, OS-backup
   exclusion, the published events-retention window, and the `llm_wiki_meta` rename.
 - Mirroring `source_pointer` / `derived_events` / `prior_valid_to` / temporal / `okf_*` to
@@ -150,18 +150,16 @@ already be pruned. Facts deleted in the last 3 days still upload on the first ne
 - Local Postgres (`npm run migrate:dev`): 0031/0032 apply idempotently. Upsert SQL checked:
   tombstone-wins, first-forget-wins, summary blanking.
 
-## 7. Open questions
+## 7. Decisions
 
-1. **Purge timing vs offline devices (§8):** once a server tombstone is purged, a device offline
-   for longer than the window that still holds the live row re-uploads it, and every other
-   device gets it back. Options: (a) purge at 30 days and accept this; (b) keep hollow tombstones
-   (no content) indefinitely; (c) purge at 30 days and have the server reject uploads of ids it
-   purged (needs an id-only ledger). Recommendation: **(b)**. The tombstone holds no user text,
-   so the erasure goal is met, and resurrection is impossible.
-2. Should the server also drop events older than 30 days at rest (today it only filters them
-   on read)? This belongs with the purge job.
+1. **Tombstones are kept indefinitely; there is no tombstone purge job** (owner, 2026-12-07).
+   A hollow tombstone holds no user text and no embedding, only ids, owner and timestamps, so
+   keeping it meets the erasure goal. Purging it would let a device that was offline longer than
+   the window re-upload its live copy and bring the memory back to every device.
+2. **0032 waits for explicit owner go-ahead**, given after 0031 is applied, functions and
+   cloud-agent are deployed, and the deploy is verified (§5).
 
-## 8. Follow-up: purge job (not in this change)
+## 8. Open question (separate change)
 
-A scheduled function (same shape as `functions/src/imageRetention.ts`) that deletes events past
-the published retention, plus, per open question 1, tombstones past the window.
+Should the server drop live events older than the 30-day read window at rest? Today it only
+filters them on read. This is #955's events-retention item, not part of this change.
