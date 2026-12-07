@@ -66,10 +66,10 @@ jobs:
 
       # Gate (read-only): `npm audit` queries npm's advisory service for the
       # installed lockfile tree. `--omit=dev` ignores tooling that never ships
-      # in the app; `--audit-level=high` keeps moderate ReDoS-style noise from
-      # blocking staging (tighten later if wanted). The gate script adds a
-      # reason-tracked allowlist for advisories npm has no fix for (see
-      # scripts/audit-gate.mjs); every other high/critical still fails the run.
+      # in the app. The gate script fails only on high/critical advisories,
+      # so moderate ReDoS-style noise doesn't block staging, and adds a
+      # reason-tracked allowlist (see scripts/audit-gate.mjs); every other
+      # high/critical still fails the run. No pipefail: the gate's exit decides.
       - name: 🚨 Audit root dependencies
         run: npm audit --omit=dev --json | node scripts/audit-gate.mjs
 

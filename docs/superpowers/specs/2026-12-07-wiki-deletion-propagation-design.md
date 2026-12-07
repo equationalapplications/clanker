@@ -90,9 +90,17 @@ tombstones already.
 - **Validation:** `forgotten_at` on events is optional, a finite integer or null. **Caps count
   live and deleted rows separately.** Uploading tombstones must not push an entity that sits
   near a cap into a rejected sync:
-  - facts: 500 live + 500 deleted
-  - tasks: 200 live + 200 deleted
-  - events: 500 live + 500 forgotten
+  - live: 500 facts, 200 tasks, 500 events
+  - deleted / forgotten: 5000 of each (`MAX_MARKED_PER_ENTITY`). The device prunes tombstones
+    only after a successful sync, so a rejected burst of deletes would wedge every later sync.
+    Facts and tasks are inserted in chunks of 1000 rows to stay under Postgres's 65,535
+    bind-parameter limit per statement.
+- **Response caps:** live rows and tombstones (forgotten events) rank in separate partitions,
+  each capped at the live cap, so neither crowds the other out. Tombstones for ids the client
+  just uploaded live are returned even outside that cap, so a long-offline device converges.
+- **Old clients (engine 8.x):** they import a row only when it is strictly newer. When a
+  tombstone refuses a live upload with an equal or newer `updated_at`, the server moves the
+  tombstone's `updated_at` to the live copy's + 1, so old clients apply the delete too.
 - **Hollow on write:** before the upsert, `hollowDeletedForStorage(bundle)` (pure, unit-tested)
   blanks the same fields as §1, both in the handler and inside `upsertWikiData` (so no caller can
   store tombstone text). Tombstone facts then get `embedding = NULL` through a targeted raw
