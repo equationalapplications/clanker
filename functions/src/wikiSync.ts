@@ -388,6 +388,21 @@ function assertWithinCaps(
   }
 }
 
+/**
+ * One row per event id, a forgotten copy winning over a live one. ON CONFLICT DO UPDATE
+ * rejects a batch that proposes the same key twice, which would fail the whole sync.
+ */
+export function dedupeEventsById<T extends { id: string; forgotten_at?: number | null }>(
+  events: T[],
+): T[] {
+  const byId = new Map<string, T>()
+  for (const e of events) {
+    const prev = byId.get(e.id)
+    if (!prev || (prev.forgotten_at == null && e.forgotten_at != null)) byId.set(e.id, e)
+  }
+  return [...byId.values()]
+}
+
 /** Request capabilities; anything malformed or absent means "legacy client". */
 export function parseCapabilities(data: unknown): WikiSyncCapabilities {
   const caps =
@@ -586,12 +601,15 @@ export async function fetchMergedDump(
   // can reach this point.
   const arrayLiteral = sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(',')}]`)
 
+  // Facts and tasks rank live rows and tombstones in separate partitions, each capped,
+  // mirroring assertWithinCaps on the request side: tombstones are kept forever (#955),
+  // so a shared cap would let them crowd every live row out of the response.
   const [factResult, taskResult, eventResult, edgeResult, ontologyResult] = await Promise.all([
     db.execute<FactRow>(sql`
       WITH ranked AS (
         SELECT *,
           ROW_NUMBER() OVER (
-            PARTITION BY entity_id
+            PARTITION BY entity_id, (deleted_at IS NULL)
             ORDER BY deleted_at DESC NULLS LAST, updated_at DESC
           ) AS rn
         FROM llm_wiki_entries
@@ -604,7 +622,7 @@ export async function fetchMergedDump(
       WITH ranked AS (
         SELECT *,
           ROW_NUMBER() OVER (
-            PARTITION BY entity_id
+            PARTITION BY entity_id, (deleted_at IS NULL)
             ORDER BY deleted_at DESC NULLS LAST, updated_at DESC
           ) AS rn
         FROM llm_wiki_tasks
@@ -833,7 +851,7 @@ export async function upsertWikiData(
         await tx
           .insert(llmWikiEvents)
           .values(
-            bundle.events.map((e) => ({
+            dedupeEventsById(bundle.events).map((e) => ({
               id: e.id,
               entityId,
               userId,

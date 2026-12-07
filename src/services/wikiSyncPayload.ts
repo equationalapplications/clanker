@@ -20,10 +20,25 @@ type WikiEvent = LocalBundle['events'][number]
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-/** Blank the text of a soft-deleted fact; live facts pass through unchanged. */
+/** Optional fact fields derived from its text; dropped from a tombstone before upload. */
+const DERIVED_FACT_FIELDS = [
+  'embedding_blob',
+  'okf_extra',
+  'okf_verified',
+  'derived_events',
+  'source_pointer',
+] as const
+
+/**
+ * Blank the text of a soft-deleted fact; live facts pass through unchanged. Optional
+ * fields that derive from the deleted text (embedding, provenance, OKF metadata) are
+ * dropped so none of it leaves the device; the server stores none of them anyway.
+ */
 export function hollowFact<T extends Fact>(fact: T): T {
   if (fact.deleted_at == null) return fact
-  return { ...fact, title: '', body: '', tags: [], source_ref: null, source_hash: null }
+  const hollow: T = { ...fact, title: '', body: '', tags: [], source_ref: null, source_hash: null }
+  for (const key of DERIVED_FACT_FIELDS) delete hollow[key]
+  return hollow
 }
 
 /** Blank the text of a soft-deleted task; live tasks pass through unchanged. */

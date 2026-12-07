@@ -43,6 +43,24 @@ describe('wikiSyncPayload', () => {
       deleted_at: 5,
       updated_at: 2,
     })
+    const derived = hollowFact({
+      ...liveFact,
+      deleted_at: 5,
+      embedding_blob: new Uint8Array([1, 2, 3]),
+      okf_extra: { note: 'secret' },
+      okf_verified: [{ by: 'x' }],
+      derived_events: ['e1'],
+      source_pointer: { kind: 'event', id: 'e1' },
+    })
+    for (const key of [
+      'embedding_blob',
+      'okf_extra',
+      'okf_verified',
+      'derived_events',
+      'source_pointer',
+    ]) {
+      expect(derived).not.toHaveProperty(key)
+    }
     expect(hollowTask({ id: 't', description: 'd', deleted_at: 5 } as any).description).toBe('')
     expect(hollowEvent({ id: 'e', summary: 's', forgotten_at: 5 } as any)).toMatchObject({
       summary: '',

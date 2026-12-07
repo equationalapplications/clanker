@@ -7,6 +7,7 @@ import {
   MemoryDump,
   hollowDeletedForStorage,
   parseCapabilities,
+  dedupeEventsById,
 } from './wikiSync.js'
 import { userRepository } from './services/userRepository.js'
 type UserRecord = NonNullable<Awaited<ReturnType<typeof userRepository.findUserByFirebaseUid>>>
@@ -1505,4 +1506,13 @@ test('hollowDeletedForStorage: leaves live rows and other bundle fields as they 
   const dump = buildDump() as unknown as MemoryDump
   const out = hollowDeletedForStorage(dump)
   assert.deepEqual(out, dump)
+})
+
+test('dedupeEventsById: one row per id, a forgotten copy wins over a live one', () => {
+  const live = { id: 'e1', summary: 's', forgotten_at: null }
+  const forgotten = { id: 'e1', summary: '', forgotten_at: 9 }
+  const other = { id: 'e2', summary: 't' }
+  assert.deepEqual(dedupeEventsById([live, forgotten, other]), [forgotten, other])
+  assert.deepEqual(dedupeEventsById([forgotten, live]), [forgotten])
+  assert.deepEqual(dedupeEventsById([other, other]), [other])
 })
