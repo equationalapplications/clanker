@@ -129,7 +129,8 @@ Verify with `information_schema.columns`, not the runner's exit code.
 2. Deploy `functions` (`wikiSync`) and redeploy `cloud-agent` (schema mirror only), then check
    Cloud Run traffic landed on the new revision. Old clients are unaffected: they send no
    tombstones and receive no forgotten events.
-3. Apply 0032 (backfill), with explicit go-ahead.
+3. Apply 0032 (backfill), with explicit go-ahead. The on-demand pre-0032 backup still holds the
+   text 0032 hollows: delete it within 7 days of verifying the rollout (INTENT.md rule 6).
 4. Ship the client in the 35.0.0 store builds (TestFlight and Play internal, then production). Not
    by OTA: 35.0.0 changes native dependencies. From then on, deletes propagate.
 
