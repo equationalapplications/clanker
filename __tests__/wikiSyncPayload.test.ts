@@ -101,6 +101,13 @@ describe('wikiSyncPayload', () => {
         tasks: [],
         events: [
           { id: 'old', entity_id: 'cloud', created_at: cutoff - 1 } as any,
+          // A forget marker is kept at any age so the device applies it on import.
+          {
+            id: 'old-forgotten',
+            entity_id: 'cloud',
+            created_at: cutoff - 1,
+            forgotten_at: now,
+          } as any,
           { id: 'edge', entity_id: 'cloud', created_at: cutoff } as any,
           { id: 'new', entity_id: 'cloud', created_at: now } as any,
         ],
@@ -108,7 +115,7 @@ describe('wikiSyncPayload', () => {
       'local',
       now,
     )
-    expect(local.events.map((e) => e.id)).toEqual(['edge', 'new'])
+    expect(local.events.map((e) => e.id)).toEqual(['old-forgotten', 'edge', 'new'])
     expect(local.events.every((e) => e.entity_id === 'local')).toBe(true)
     expect(local.facts[0]).toMatchObject({ entity_id: 'local', source_type: 'librarian_inferred' })
     expect(local.edges).toEqual([])

@@ -66,8 +66,9 @@ export function toCloudBundle(local: LocalBundle | undefined, cloudId: string): 
 }
 
 /**
- * Wire bundle → local bundle keyed by the local character id. Events created before the
- * local retention cut-off are dropped (the device already pruned them).
+ * Wire bundle → local bundle keyed by the local character id. Live events created before
+ * the local retention cut-off are dropped (the device already pruned them); forgotten ones
+ * are kept so a device still holding the event marks it forgotten on import.
  */
 export function fromCloudBundle(
   cloud: WikiSyncBundle | undefined,
@@ -81,7 +82,7 @@ export function fromCloudBundle(
     ),
     tasks: (cloud?.tasks ?? []).map((t) => ({ ...t, entity_id: localId })),
     events: (cloud?.events ?? [])
-      .filter((e) => e.created_at >= eventCutoff)
+      .filter((e) => e.forgotten_at != null || e.created_at >= eventCutoff)
       .map((e) => ({ ...e, entity_id: localId })),
     edges: (cloud?.edges ?? []).map((e) => ({ ...e, entity_id: localId })),
   }
