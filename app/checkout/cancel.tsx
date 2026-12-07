@@ -10,6 +10,7 @@ import {
 } from '~/utilities/checkoutStateStore'
 import { resolveCheckoutAttemptId } from '~/utilities/checkoutAttemptId'
 import { resolveCheckoutUid } from '~/utilities/resolveCheckoutUid'
+import { logEvent } from '~/services/analyticsService'
 
 export default function CheckoutCancel() {
   const router = useRouter()
@@ -25,9 +26,15 @@ export default function CheckoutCancel() {
     hasTriggeredRef.current = true
 
     const uid = await resolveCheckoutUid()
-    if (attemptId && uid) {
-      const existing = readCheckoutAttempts(uid)[attemptId]
+    const existing = attemptId && uid ? readCheckoutAttempts(uid)[attemptId] : undefined
 
+    // The user came back from Stripe Checkout without paying.
+    logEvent('checkout_cancelled', {
+      product_type: existing?.productType ?? 'unknown',
+      platform: 'web',
+    })
+
+    if (attemptId && uid) {
       if (existing) {
         const nextRecord = {
           ...existing,

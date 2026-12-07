@@ -17,6 +17,7 @@ const mockCreateCheckoutChannel = jest.fn(() => ({
   close: mockClose,
 }))
 const mockGetCurrentUser = jest.fn()
+const mockLogEvent = jest.fn()
 const mockUseLocalSearchParams = jest.fn()
 const AUTH_RESTORATION_DELAY_MS = 200
 
@@ -41,6 +42,10 @@ jest.mock('~/hooks/useBootstrapRefresh', () => ({
 jest.mock('~/config/firebaseConfig', () => ({
   getCurrentUser: () => mockGetCurrentUser(),
   onAuthStateChanged: (callback: (user: unknown) => void) => mockOnAuthStateChanged(callback),
+}))
+
+jest.mock('~/services/analyticsService', () => ({
+  logEvent: (...args: unknown[]) => mockLogEvent(...args),
 }))
 
 jest.mock('~/utilities/checkoutChannel', () => ({
@@ -284,6 +289,64 @@ describe('Checkout success refresh behavior', () => {
     )
     expect(mockRefreshBootstrap).not.toHaveBeenCalled()
     expect(mockReplace).toHaveBeenCalledWith('/')
+  })
+
+  it('logs checkout_cancelled analytics with the attempt product exactly once', async () => {
+    mockUseLocalSearchParams.mockReturnValue({ attemptId: 'attempt-1' })
+    mockReadCheckoutAttempts.mockReturnValue({ 'attempt-1': baseAttempt })
+
+    const CheckoutCancel = require('../app/checkout/cancel').default
+
+    await act(async () => {
+      create(<CheckoutCancel />)
+    })
+
+    await act(async () => {
+      jest.advanceTimersByTime(3000)
+    })
+
+    expect(mockLogEvent).toHaveBeenCalledTimes(1)
+    expect(mockLogEvent).toHaveBeenCalledWith('checkout_cancelled', {
+      product_type: 'payg',
+      platform: 'web',
+    })
+  })
+
+  it('logs checkout_cancelled with unknown product when attempt is missing', async () => {
+    mockUseLocalSearchParams.mockReturnValue({ attemptId: 'missing-attempt' })
+    mockReadCheckoutAttempts.mockReturnValue({})
+
+    const CheckoutCancel = require('../app/checkout/cancel').default
+
+    await act(async () => {
+      create(<CheckoutCancel />)
+    })
+
+    await act(async () => {
+      jest.advanceTimersByTime(3000)
+    })
+
+    expect(mockLogEvent).toHaveBeenCalledWith('checkout_cancelled', {
+      product_type: 'unknown',
+      platform: 'web',
+    })
+  })
+
+  it('does not log checkout analytics on the success page', async () => {
+    mockUseLocalSearchParams.mockReturnValue({ attemptId: 'attempt-1' })
+    mockReadCheckoutAttempts.mockReturnValue({ 'attempt-1': baseAttempt })
+
+    const CheckoutSuccess = require('../app/checkout/success').default
+
+    await act(async () => {
+      create(<CheckoutSuccess />)
+    })
+
+    await act(async () => {
+      jest.advanceTimersByTime(3000)
+    })
+
+    expect(mockLogEvent).not.toHaveBeenCalled()
   })
 
   it('does not publish CHECKOUT_CANCELLED when upsert does not apply', async () => {

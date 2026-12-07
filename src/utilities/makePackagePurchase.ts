@@ -7,6 +7,7 @@ import {
 } from '../config/constants'
 import { getCurrentUser, purchasePackageStripe } from '../config/firebaseConfig'
 import { purchaseProduct } from '../config/revenueCatConfig'
+import { logEvent } from '../services/analyticsService'
 import { createCheckoutChannel } from './checkoutChannel'
 import {
   CHECKOUT_SCHEMA_VERSION,
@@ -26,6 +27,23 @@ const STRIPE_PRICE_MAP: Record<ActiveProductType, string> = {
 const REVENUECAT_PRODUCT_MAP: Record<ActiveProductType, string> = {
   monthly_20: REVENUECAT_PRODUCTS.MONTHLY_20,
   payg: REVENUECAT_PRODUCTS.CREDIT_PACK,
+}
+
+/** List price in USD, used as the GA4 `value` for checkout funnel events. */
+const PRODUCT_PRICE_USD: Record<ActiveProductType, number> = {
+  monthly_20: 20,
+  payg: 10,
+}
+
+/** GA4-style params shared by the checkout funnel events. */
+function checkoutEventParams(productType: ActiveProductType) {
+  return {
+    product_type: productType,
+    platform: Platform.OS,
+    currency: 'USD',
+    value: PRODUCT_PRICE_USD[productType],
+    items: [{ item_id: productType, price: PRODUCT_PRICE_USD[productType], quantity: 1 }],
+  }
 }
 
 const CHECKOUT_SOURCE_TAB_STORAGE_KEY = 'checkout:source-tab-id'
@@ -52,17 +70,25 @@ function getCheckoutSourceTabId(fallbackTabId: string): string {
 }
 
 export async function makePackagePurchase(productType: ProductType = 'monthly_20') {
+  let eventParams: ReturnType<typeof checkoutEventParams> | null = null
   try {
     if (productType === 'monthly_50') {
       throw new Error('monthly_50 purchase is disabled until RevenueCat product setup is complete.')
     }
 
     const activeProductType = productType
+    eventParams = checkoutEventParams(activeProductType)
+    // Fires when a buy button is tapped, before any store sheet or Stripe redirect.
+    logEvent('begin_checkout', eventParams)
 
     if (Platform.OS === 'ios' || Platform.OS === 'android') {
       // Native: use RevenueCat for in-app purchases
       const productIdentifier = REVENUECAT_PRODUCT_MAP[activeProductType]
       const customerInfo = await purchaseProduct(productIdentifier)
+      if (customerInfo == null) {
+        // purchaseProduct returns null when the user dismisses the store sheet.
+        logEvent('checkout_cancelled', eventParams)
+      }
       // Callers handle native post-purchase refresh for credits and subscription UI state.
       return customerInfo
     } else if (Platform.OS === 'web') {
@@ -108,6 +134,12 @@ export async function makePackagePurchase(productType: ProductType = 'monthly_20
     }
   } catch (error) {
     console.error('Purchase error:', error)
+    if (eventParams) {
+      logEvent('checkout_failed', {
+        ...eventParams,
+        error_message: error instanceof Error ? error.message.slice(0, 100) : 'unknown',
+      })
+    }
     throw error
   }
 }
