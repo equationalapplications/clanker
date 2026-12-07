@@ -8,6 +8,7 @@ import {
   hollowDeletedForStorage,
   parseCapabilities,
   dedupeEventsById,
+  liveIdsInDump,
 } from './wikiSync.js'
 import { userRepository } from './services/userRepository.js'
 type UserRecord = NonNullable<Awaited<ReturnType<typeof userRepository.findUserByFirebaseUid>>>
@@ -1488,9 +1489,20 @@ test('wikiSync: caps live rows and tombstones separately', async () => {
 
 test('wikiSync: forgotten events are returned only to forgottenEvents clients', async () => {
   const legacy = await runSync({ dump: buildDump() })
-  assert.deepEqual(legacy.fetchCalls[0][2], { includeForgottenEvents: false })
+  assert.equal(
+    (legacy.fetchCalls[0][2] as { includeForgottenEvents?: boolean }).includeForgottenEvents,
+    false,
+  )
   const capable = await runSync({ dump: buildDump(), capabilities: { forgottenEvents: true } })
-  assert.deepEqual(capable.fetchCalls[0][2], { includeForgottenEvents: true })
+  assert.equal(
+    (capable.fetchCalls[0][2] as { includeForgottenEvents?: boolean }).includeForgottenEvents,
+    true,
+  )
+  // Live uploads are passed through so their tombstones come back outside the cap.
+  assert.deepEqual(capable.fetchCalls[0][2], {
+    includeForgottenEvents: true,
+    ...liveIdsInDump(buildDump() as unknown as MemoryDump),
+  })
 })
 
 test('parseCapabilities: anything but forgottenEvents === true is a legacy client', () => {
@@ -1517,4 +1529,22 @@ test('dedupeEventsById: one row per id, a forgotten copy wins over a live one', 
   assert.deepEqual(dedupeEventsById([live, forgotten, other]), [forgotten, other])
   assert.deepEqual(dedupeEventsById([forgotten, live]), [forgotten])
   assert.deepEqual(dedupeEventsById([other, other]), [other])
+})
+
+test('liveIdsInDump: collects live fact and task ids across entities, skipping tombstones', () => {
+  const dump = {
+    generatedAt: 1,
+    entities: {
+      a: {
+        facts: [
+          { id: 'f1', deleted_at: null },
+          { id: 'f2', deleted_at: 5 },
+        ],
+        tasks: [{ id: 't1' }],
+        events: [],
+      },
+      b: { facts: [{ id: 'f3' }], tasks: [{ id: 't2', deleted_at: 7 }], events: [] },
+    },
+  } as unknown as MemoryDump
+  assert.deepEqual(liveIdsInDump(dump), { liveFactIds: ['f1', 'f3'], liveTaskIds: ['t1'] })
 })

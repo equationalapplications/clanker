@@ -103,6 +103,44 @@ export interface WikiSyncCapabilities {
 interface FetchMergedDumpOptions {
   /** Return forgotten (hollow) events. Only for clients with `forgottenEvents`. */
   includeForgottenEvents?: boolean
+  /**
+   * Fact / task ids the client just uploaded live. Their tombstones are returned even
+   * outside the newest-tombstone cap, so a device still holding a deleted row converges.
+   */
+  liveFactIds?: string[]
+  liveTaskIds?: string[]
+}
+
+/** Live (non-deleted) fact and task ids in an upload, for {@link FetchMergedDumpOptions}. */
+export function liveIdsInDump(dump: MemoryDump): { liveFactIds: string[]; liveTaskIds: string[] } {
+  const liveFactIds: string[] = []
+  const liveTaskIds: string[] = []
+  for (const bundle of Object.values(dump.entities)) {
+    for (const f of bundle.facts ?? []) if (f.deleted_at == null) liveFactIds.push(f.id)
+    for (const t of bundle.tasks ?? []) if (t.deleted_at == null) liveTaskIds.push(t.id)
+  }
+  return { liveFactIds, liveTaskIds }
+}
+
+/**
+ * Rows per INSERT. A statement binds at most 65,535 parameters; facts bind 15 per row,
+ * and an entity may upload 500 live + 5000 deleted.
+ */
+const UPSERT_CHUNK_ROWS = 1000
+
+function chunked<T>(rows: T[], size = UPSERT_CHUNK_ROWS): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size))
+  return out
+}
+
+/** `id IN (...)` over text ids, or FALSE when there are none. */
+function idIn(ids: string[] | undefined) {
+  if (!ids || ids.length === 0) return sql`FALSE`
+  return sql`id IN (${sql.join(
+    ids.map((id) => sql`${id}`),
+    sql`, `,
+  )})`
 }
 
 interface WikiSyncOptions {
@@ -622,7 +660,8 @@ export async function fetchMergedDump(
         WHERE entity_id = ANY(${arrayLiteral})
           AND user_id = ${userId}::uuid
       )
-      SELECT * FROM ranked WHERE rn <= ${MAX_FACTS_PER_ENTITY}
+      SELECT * FROM ranked
+      WHERE rn <= ${MAX_FACTS_PER_ENTITY} OR (deleted_at IS NOT NULL AND ${idIn(opts.liveFactIds)})
     `),
     db.execute<TaskRow>(sql`
       WITH ranked AS (
@@ -635,7 +674,8 @@ export async function fetchMergedDump(
         WHERE entity_id = ANY(${arrayLiteral})
           AND user_id = ${userId}::uuid
       )
-      SELECT * FROM ranked WHERE rn <= ${MAX_TASKS_PER_ENTITY}
+      SELECT * FROM ranked
+      WHERE rn <= ${MAX_TASKS_PER_ENTITY} OR (deleted_at IS NOT NULL AND ${idIn(opts.liveTaskIds)})
     `),
     db.execute<EventRow>(sql`
       WITH ranked AS (
@@ -752,6 +792,34 @@ export async function fetchMergedDump(
 }
 
 /** Exported for SQL-level verification; `db` defaults to the Cloud SQL pool. */
+/**
+ * A tombstone refuses a live upload of the same row, even a newer one (core rule 13). Old
+ * clients (engine 8.x) import a row only when it is strictly newer, so they would never
+ * apply that older tombstone and would keep the memory forever. Move the tombstone's
+ * updated_at past the live copy's so every client version applies it on the way back.
+ */
+async function bumpTombstonesOverLiveUploads(
+  tx: Parameters<Parameters<WikiDb['transaction']>[0]>[0],
+  table: 'llm_wiki_entries' | 'llm_wiki_tasks',
+  userId: string,
+  rows: Array<{ id: string; updated_at: number; deleted_at?: number | null }>,
+): Promise<void> {
+  for (const live of chunked(rows.filter((r) => r.deleted_at == null))) {
+    if (live.length === 0) continue
+    await tx.execute(sql`
+      UPDATE ${sql.identifier(table)} AS t SET updated_at = v.updated_at + 1
+      FROM (VALUES ${sql.join(
+        live.map((r) => sql`(${r.id}::text, ${r.updated_at}::bigint)`),
+        sql`, `,
+      )}) AS v(id, updated_at)
+      WHERE t.user_id = ${userId}::uuid
+        AND t.id = v.id
+        AND t.deleted_at IS NOT NULL
+        AND t.updated_at <= v.updated_at
+    `)
+  }
+}
+
 export async function upsertWikiData(
   dump: MemoryDump,
   userId: string,
@@ -763,11 +831,11 @@ export async function upsertWikiData(
 
   await db.transaction(async (tx) => {
     for (const [entityId, bundle] of Object.entries(hollowed.entities)) {
-      if (bundle.facts && bundle.facts.length > 0) {
+      for (const facts of chunked(bundle.facts ?? [])) {
         await tx
           .insert(llmWikiEntries)
           .values(
-            bundle.facts.map((f) => ({
+            facts.map((f) => ({
               id: f.id,
               entityId,
               userId,
@@ -823,11 +891,13 @@ export async function upsertWikiData(
         `)
       }
 
-      if (bundle.tasks && bundle.tasks.length > 0) {
+      await bumpTombstonesOverLiveUploads(tx, 'llm_wiki_entries', userId, bundle.facts ?? [])
+
+      for (const tasks of chunked(bundle.tasks ?? [])) {
         await tx
           .insert(llmWikiTasks)
           .values(
-            bundle.tasks.map((t) => ({
+            tasks.map((t) => ({
               id: t.id,
               entityId,
               userId,
@@ -856,6 +926,8 @@ export async function upsertWikiData(
             where: sql`(excluded.deleted_at IS NOT NULL AND ${llmWikiTasks.deletedAt} IS NULL) OR (excluded.updated_at > ${llmWikiTasks.updatedAt} AND (${llmWikiTasks.deletedAt} IS NULL OR excluded.deleted_at IS NOT NULL))`,
           })
       }
+
+      await bumpTombstonesOverLiveUploads(tx, 'llm_wiki_tasks', userId, bundle.tasks ?? [])
 
       if (bundle.events && bundle.events.length > 0) {
         await tx
@@ -1022,6 +1094,7 @@ export const wikiSyncHandler = async (
 
   const fetchOpts: FetchMergedDumpOptions = {
     includeForgottenEvents: capabilities.forgottenEvents,
+    ...liveIdsInDump(dump),
   }
   const remoteDump = options.fetchMergedDump
     ? await options.fetchMergedDump(entityIds, user.id, fetchOpts)
