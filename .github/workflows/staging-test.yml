@@ -110,7 +110,7 @@ jobs:
       # Same gate as root — cloud-agent ships its own deployed runtime, so a
       # vuln in its lockfile would ship if the root gate were the only check.
       - name: 🚨 Audit cloud-agent dependencies
-        run: cd cloud-agent && npm audit --omit=dev --audit-level=high
+        run: cd cloud-agent && npm audit --omit=dev --json | node ../scripts/audit-gate.mjs
 
       - name: 🧠 Typecheck cloud-agent
         run: cd cloud-agent && npm run typecheck
@@ -130,7 +130,7 @@ jobs:
       # Same gate as root — functions is a deployed subproject with its own
       # lockfile (Cloud Functions runtime); vulns there would ship otherwise.
       - name: 🚨 Audit functions dependencies
-        run: cd functions && npm audit --omit=dev --audit-level=high
+        run: cd functions && npm audit --omit=dev --json | node ../scripts/audit-gate.mjs
 
       - name: 🔍 Lint functions
         run: cd functions && npm run lint
@@ -154,7 +154,7 @@ jobs:
       # Same gate as root — the Chrome extension ships from its own lockfile;
       # a vuln there would publish via the Chrome Web Store pipeline.
       - name: 🚨 Audit extension dependencies
-        run: cd extension && npm audit --omit=dev --audit-level=high
+        run: cd extension && npm audit --omit=dev --json | node ../scripts/audit-gate.mjs
 
 # Not run here, by design:
 #   - src/services/__tests__/edgeAgentEvals.int.test.ts — live edge-agent evals.
