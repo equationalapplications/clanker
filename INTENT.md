@@ -86,15 +86,17 @@ than promising a removal that has not happened.
 _Why:_ "permanently removed" shown while a soft-delete window or a server
 tombstone still holds the text is a false promise.
 
-### 5. The server stores forgotten facts as hollow tombstones, and purges them
+### 5. The server stores forgotten facts as hollow tombstones, and keeps them
 
 When a fact is forgotten, the sync server keeps only the tombstone — id,
 `deleted_at`, `updated_at` — with title, body, and tags removed at the
-moment of deletion, and purges hollow tombstones after 30 days. The server
-never keeps forgotten fact text indefinitely.
+moment of deletion. Hollow tombstones are kept indefinitely; there is no
+tombstone purge. The server never keeps forgotten fact text.
 
 _Why:_ a tombstone that still carries the text is retention wearing a
-deletion flag.
+deletion flag. A hollow tombstone holds no user text, so keeping it costs
+no privacy; purging it would let a device that was offline longer than the
+window re-upload its live copy and bring the memory back everywhere.
 
 ### 6. Out-of-file copies are named here, each with its retention
 
@@ -130,3 +132,11 @@ must be able to read who holds it.
    pull-request review with a dated note of what changed and why.
 3. **Review, then merge.** CI green and independent reviews pass before
    merge.
+
+## Amendments
+
+- **2026-12-07** — Rule 5: hollow tombstones are kept indefinitely instead
+  of being purged after 30 days. Owner decision during the wiki
+  deletion-propagation work (#955); a purge window would let long-offline
+  devices resurrect forgotten memories. See
+  `docs/superpowers/specs/2026-12-07-wiki-deletion-propagation-design.md`.
