@@ -104,10 +104,11 @@ OKF exports the user takes and OS backups are the user's own files and
 outside this file's promises. The Firebase tombstones follow rule 5.
 Cloud SQL backups are ours: automated backups roll off Cloud SQL's
 retention (`clanker-prod`: the 7 most recent daily backups, plus 7 days of
-point-in-time-recovery logs), and on-demand pre-migration backups (taken
-by `npm run deploy:migrations`, such as before the destructive 0032
-backfill) are deleted within 7 days after rollout verification, so
-hollowed text does not persist in a backup indefinitely.
+point-in-time-recovery logs), and every on-demand pre-migration backup
+(taken by `npm run deploy:migrations` before each migration run, such as
+those before 0031 and the destructive 0032 backfill) is deleted within 7
+days after rollout verification, so hollowed text does not persist in a
+backup indefinitely.
 
 ### 7. Custody and roles
 
@@ -146,7 +147,7 @@ must be able to read who holds it.
   deletion-propagation work (#955); a purge window would let long-offline
   devices resurrect forgotten memories. Rule 6 now names Cloud SQL
   backups: automated ones and point-in-time-recovery logs roll off after 7
-  days on `clanker-prod`, and the on-demand pre-0032 backup, which still
-  holds the text 0032 hollows, is deleted within 7 days of rollout
-  verification. See
+  days on `clanker-prod`, and the rollout's on-demand pre-migration
+  backups (before 0031 and before 0032), which still hold the text 0032
+  hollows, are deleted within 7 days of rollout verification. See
   `docs/superpowers/specs/2026-12-07-wiki-deletion-propagation-design.md`.

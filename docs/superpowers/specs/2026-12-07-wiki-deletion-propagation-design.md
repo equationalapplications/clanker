@@ -107,8 +107,10 @@ tombstones already.
   `UPDATE` in the same transaction (the functions schema mirror does not declare the pgvector
   column).
 - **Tombstone wins (matches core rule 13):** the fact and task upsert `WHERE` becomes
-  `excluded.updated_at > t.updated_at AND (t.deleted_at IS NULL OR excluded.deleted_at IS NOT NULL)`.
-  A live row from a stale device can no longer revive a server tombstone.
+  `(excluded.deleted_at IS NOT NULL AND t.deleted_at IS NULL) OR (excluded.updated_at > t.updated_at AND (t.deleted_at IS NULL OR excluded.deleted_at IS NOT NULL))`.
+  An incoming tombstone always lands on a live row, even an older one (core `importDump` applies
+  tombstones regardless of `updated_at`); a live row from a stale device can never revive a server
+  tombstone. `updated_at = GREATEST(excluded.updated_at, t.updated_at)`, so it never moves back.
 - **Events:** the insert carries `forgotten_at`. On conflict:
   `forgotten_at = COALESCE(llm_wiki_events.forgotten_at, excluded.forgotten_at)` (first forget
   wins, never cleared), and `summary = ''` when the merged `forgotten_at` is not null.
@@ -137,8 +139,9 @@ Verify with `information_schema.columns`, not the runner's exit code.
 2. Deploy `functions` (`wikiSync`) and redeploy `cloud-agent` (schema mirror only), then check
    Cloud Run traffic landed on the new revision. Old clients are unaffected: they send no
    tombstones and receive no forgotten events.
-3. Apply 0032 (backfill), with explicit go-ahead. The on-demand pre-0032 backup still holds the
-   text 0032 hollows: delete it within 7 days of verifying the rollout (INTENT.md rule 6).
+3. Apply 0032 (backfill), with explicit go-ahead. Both on-demand pre-migration backups from this
+   rollout (taken by `deploy:migrations` before 0031 and before 0032) still hold the text 0032
+   hollows: delete both within 7 days of verifying the rollout (INTENT.md rule 6).
 4. Ship the client in the 35.0.0 store builds (TestFlight and Play internal, then production). Not
    by OTA: 35.0.0 changes native dependencies. From then on, deletes propagate.
 
