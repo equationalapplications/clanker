@@ -745,6 +745,11 @@ describe('useAIChat', () => {
         expect.objectContaining({ queryKey: expect.arrayContaining(['messages']) }),
       )
       expect(mockSendMessageWithAIResponse).not.toHaveBeenCalled()
+      // The rethrow is swallowed, so onError is the only route to Crashlytics.
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Cloud Agent responded with 500' }),
+        expect.stringMatching(/^chat:.*:send$/),
+      )
     })
 
     it('dispatches USAGE_SNAPSHOT_RECEIVED to authService when cloud agent returns usageSnapshot', async () => {
@@ -873,6 +878,11 @@ describe('useAIChat', () => {
           source: 'cloudAgent',
           remainingCredits: 0,
         }),
+      )
+      // Expected credit exhaustion is not a Crashlytics non-fatal.
+      expect(mockReportError).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringMatching(/:send$/),
       )
     })
   })
