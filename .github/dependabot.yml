@@ -93,6 +93,18 @@ updates:
         versions: ['>=7']
       - dependency-name: '@types/node'
         versions: ['>=25']
+      # Babel 8: react-native-worklets' preset requires Babel ^7 ("Requires
+      # Babel ^7.0.0-0") and expo-check-gate pins ^7, so #943 broke the
+      # talk-screen jest suites on staging (reverted in #991). Babel moves with
+      # the Expo SDK once its presets support 8.
+      - dependency-name: '@babel/core'
+        versions: ['>=8']
+      # ESLint 10: eslint-plugin-react (via eslint-config-expo) has no ESLint 10
+      # support, so lint:check crashes in react/display-name (#944, reverted in
+      # #991; see #664/#877). Root only -- functions has no React plugin and
+      # runs ESLint 10 fine.
+      - dependency-name: 'eslint'
+        versions: ['>=10']
 
   - package-ecosystem: npm
     directory: '/functions'
