@@ -51,10 +51,7 @@ import { WikiBusyError } from '@equationalapplications/expo-llm-wiki'
 import { schemaOrgWarmAgentManifest } from '@equationalapplications/schema-org-llm-wiki'
 import { getWiki } from '~/services/wikiService'
 import { wikiOrchestrator } from '~/services/wikiOrchestrator'
-import {
-  mapFactSourceTypesForCloudSync,
-  mapFactSourceTypesFromCloud,
-} from '~/services/wikiSourceType'
+import { WIKI_SYNC_CAPABILITIES, fromCloudBundle, toCloudBundle } from '~/services/wikiSyncPayload'
 
 const LAST_SYNC_KEY = 'character-last-sync'
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -181,17 +178,12 @@ async function syncWikiForCloud(
           generatedAt: localDump.generatedAt,
           entities: {
             [cloudId]: {
-              facts: mapFactSourceTypesForCloudSync(
-                localBundle.facts.map((f) => ({ ...f, entity_id: cloudId })),
-              ),
-              tasks: localBundle.tasks.map((t) => ({ ...t, entity_id: cloudId })),
-              events: localBundle.events.map((e) => ({ ...e, entity_id: cloudId })),
-              edges: localBundle.edges?.map((e) => ({ ...e, entity_id: cloudId })) ?? [],
+              ...toCloudBundle(localBundle, cloudId),
               ontology,
             } satisfies WikiSyncBundle,
           },
         }
-        const result = await wikiSync({ dump: cloudDump })
+        const result = await wikiSync({ dump: cloudDump, capabilities: WIKI_SYNC_CAPABILITIES })
         const remoteDump = result.data?.remoteDump
         if (!remoteDump) {
           throw new Error('wikiSync returned without remoteDump in response data')
@@ -222,14 +214,7 @@ async function syncWikiForCloud(
 
         return {
           generatedAt: remoteDump.generatedAt,
-          entities: {
-            [char.id]: {
-              facts: mapFactSourceTypesFromCloud(cloudBundle.facts),
-              tasks: cloudBundle.tasks,
-              events: cloudBundle.events,
-              edges: cloudBundle.edges?.map((e) => ({ ...e, entity_id: char.id })) ?? [],
-            },
-          },
+          entities: { [char.id]: fromCloudBundle(cloudBundle, char.id) },
         }
       },
     }

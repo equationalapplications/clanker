@@ -3,6 +3,7 @@ import { createWiki } from '@equationalapplications/expo-llm-wiki'
 import type { EntityStatus } from '@equationalapplications/expo-llm-wiki'
 import type { SQLiteDatabase } from 'expo-sqlite'
 import { createWikiLlmProvider } from './wikiLlmProvider'
+import { WIKI_PRUNE_EVENTS_AFTER_DAYS } from '~/constants/wikiRetention'
 
 // Base Wiki type from the package
 type BaseWiki = ReturnType<typeof createWiki>
@@ -219,7 +220,7 @@ export function setupWiki(db: SQLiteDatabase): Wiki {
       autoLibrarianThreshold: 5, // entries: trigger auto-librarian
       autoHealThreshold: 100, // entries: trigger auto-heal
       pruneRetainSoftDeletedFor: 3, // days: keep soft-deleted entries
-      pruneEventsAfter: 14, // days: delete old events
+      pruneEventsAfter: WIKI_PRUNE_EVENTS_AFTER_DAYS, // days: delete old events
       orphanAfterDays: 14, // days: mark unlinked entities as orphan
       staleInferredAfterDays: 30, // days: mark old librarian entries as stale
       preFilterLimit: DEFAULT_WIKI_PREFILTER_LIMIT, // limit search candidates for speed

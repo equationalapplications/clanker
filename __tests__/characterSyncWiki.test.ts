@@ -16,6 +16,7 @@ function makeBackfillResult(
     scanned: 0,
     typed: 0,
     failedValidation: 0,
+    abstained: 0,
     edgesAdded: 0,
     remaining: 0,
     deferred: 0,
@@ -221,8 +222,10 @@ describe('syncWikiForCloud orchestration path', () => {
 
     const syncArg = mockWikiSyncFn.mock.calls[0][0]
     expect(Object.keys(syncArg.dump.entities)).toEqual([CLOUD_ID])
+    expect(syncArg.capabilities).toEqual({ forgottenEvents: true })
     expect(Object.keys(remapped.entities)).toEqual([LOCAL_ID])
-    expect(remapped.entities[LOCAL_ID].facts).toEqual([{ id: 'rf1' }])
+    // Incoming rows are re-keyed to the local character id (fromCloudBundle).
+    expect(remapped.entities[LOCAL_ID].facts).toEqual([{ id: 'rf1', entity_id: LOCAL_ID }])
   })
 
   it('propagates edges through runRemoteSync in both directions', async () => {
@@ -426,7 +429,9 @@ describe('syncWikiForCloud orchestration path', () => {
       },
     })
 
-    expect(secondResult.entities[secondLocalId].facts).toEqual([{ id: 'rf2' }])
+    expect(secondResult.entities[secondLocalId].facts).toEqual([
+      { id: 'rf2', entity_id: secondLocalId },
+    ])
   })
 })
 

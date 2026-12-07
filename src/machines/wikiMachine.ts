@@ -6,6 +6,7 @@ import {
 } from '@equationalapplications/expo-llm-wiki'
 import { clearWikiNoResultCache, readFromWiki } from '~/services/wikiService'
 import type { Wiki } from '~/services/wikiService'
+import { CLOUD_SYNC_EXPORT_OPTIONS } from '~/services/wikiSyncPayload'
 import { reportError } from '~/utilities/reportError'
 
 /**
@@ -442,7 +443,8 @@ export const wikiMachine = createMachine(
           }
           signal: AbortSignal
         }) => {
-          const local = await input.wiki.exportDump([input.entityId])
+          // Tombstones included so deletes reach the cloud (#955); hollowed in toCloudBundle.
+          const local = await input.wiki.exportDump([input.entityId], CLOUD_SYNC_EXPORT_OPTIONS)
           const remote = await input.runRemoteSync(local)
           if (remote) {
             for (;;) {

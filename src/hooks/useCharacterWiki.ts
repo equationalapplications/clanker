@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { waitFor } from 'xstate'
 import {
   useWiki,
   WikiBusyError,
@@ -14,10 +15,7 @@ import {
 } from '~/services/characterWikiQueue'
 import { wikiSync } from '~/services/apiClient'
 import type { WikiSyncBundle } from '~/services/apiClient'
-import {
-  mapFactSourceTypesForCloudSync,
-  mapFactSourceTypesFromCloud,
-} from '~/services/wikiSourceType'
+import { WIKI_SYNC_CAPABILITIES, fromCloudBundle, toCloudBundle } from '~/services/wikiSyncPayload'
 import { reportError } from '~/utilities/reportError'
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 60_000
@@ -188,6 +186,15 @@ export function useCharacterWiki(entityId: string) {
       const failureMessage = 'Failed to sync memory. Check your connection and try again.'
       try {
         await runSerialized('syncing', async () => {
+          // Leave a lingering error state first, as wikiOrchestrator.syncAll does: otherwise
+          // SYNC is queued behind it, waitForActorOperation rejects at once with the stale
+          // error, and the queued sync still runs (and spends a credit) unobserved.
+          if (actor.getSnapshot().matches('error')) {
+            actor.send({ type: 'RETRY' })
+            await waitFor(actor, (snap) => snap.matches('idle'), {
+              timeout: DEFAULT_OPERATION_TIMEOUT_MS,
+            })
+          }
           actor.send({
             type: 'SYNC',
             runRemoteSync: async (localDump) => {
@@ -210,18 +217,15 @@ export function useCharacterWiki(entityId: string) {
                 generatedAt: localDump.generatedAt,
                 entities: {
                   [cloudEntityId]: {
-                    facts: mapFactSourceTypesForCloudSync(
-                      localBundle.facts.map((f) => ({ ...f, entity_id: cloudEntityId })),
-                    ),
-                    tasks: localBundle.tasks.map((t) => ({ ...t, entity_id: cloudEntityId })),
-                    events: localBundle.events.map((e) => ({ ...e, entity_id: cloudEntityId })),
-                    edges:
-                      localBundle.edges?.map((e) => ({ ...e, entity_id: cloudEntityId })) ?? [],
+                    ...toCloudBundle(localBundle, cloudEntityId),
                     ontology,
                   } satisfies WikiSyncBundle,
                 },
               }
-              const result = await wikiSync({ dump: cloudDump })
+              const result = await wikiSync({
+                dump: cloudDump,
+                capabilities: WIKI_SYNC_CAPABILITIES,
+              })
               const remoteDump = result.data?.remoteDump
               if (!remoteDump) {
                 throw new Error('wikiSync returned without remoteDump in response data')
@@ -248,12 +252,7 @@ export function useCharacterWiki(entityId: string) {
               const remappedDump: MemoryDump = {
                 generatedAt: remoteDump.generatedAt,
                 entities: {
-                  [entityId]: {
-                    facts: mapFactSourceTypesFromCloud(cloudBundle.facts),
-                    tasks: cloudBundle.tasks,
-                    events: cloudBundle.events,
-                    edges: cloudBundle.edges?.map((e) => ({ ...e, entity_id: entityId })) ?? [],
-                  },
+                  [entityId]: fromCloudBundle(cloudBundle, entityId),
                 },
               }
               return remappedDump

@@ -477,6 +477,8 @@ export const llmWikiEvents = pgTable(
     eventType: text('event_type').notNull(),
     summary: text('summary').notNull(),
     createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    // Migration 0031 (#955): set when the device forgot the event; summary is then blank.
+    forgottenAt: bigint('forgotten_at', { mode: 'number' }),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.id, table.userId] }),

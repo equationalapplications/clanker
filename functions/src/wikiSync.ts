@@ -58,6 +58,8 @@ interface WikiEvent {
   event_type: string
   summary: string
   created_at: number
+  /** Set when the device forgot the event (`forget({ eventId })`); the summary is then blank. */
+  forgotten_at?: number | null
 }
 
 interface WikiEdge {
@@ -92,13 +94,74 @@ export interface MemoryDump {
   entities: Record<string, MemoryBundle>
 }
 
+/** What the calling client can import (`WikiSyncRequest.capabilities` on the client). */
+export interface WikiSyncCapabilities {
+  /** The client's core understands `events.forgotten_at`; older ones would revive them. */
+  forgottenEvents: boolean
+}
+
+interface FetchMergedDumpOptions {
+  /** Return forgotten (hollow) events. Only for clients with `forgottenEvents`. */
+  includeForgottenEvents?: boolean
+  /**
+   * Fact / task ids the client just uploaded live. Their tombstones are returned even
+   * outside the newest-tombstone cap, so a device still holding a deleted row converges.
+   */
+  liveFactIds?: string[]
+  liveTaskIds?: string[]
+  /** Event ids the client just uploaded live; their forget markers are returned uncapped. */
+  liveEventIds?: string[]
+}
+
+/** Live (non-deleted) fact and task ids in an upload, for {@link FetchMergedDumpOptions}. */
+export function liveIdsInDump(dump: MemoryDump): {
+  liveFactIds: string[]
+  liveTaskIds: string[]
+  liveEventIds: string[]
+} {
+  const liveFactIds: string[] = []
+  const liveTaskIds: string[] = []
+  const liveEventIds: string[] = []
+  for (const bundle of Object.values(dump.entities)) {
+    for (const f of bundle.facts ?? []) if (f.deleted_at == null) liveFactIds.push(f.id)
+    for (const t of bundle.tasks ?? []) if (t.deleted_at == null) liveTaskIds.push(t.id)
+    for (const e of bundle.events ?? []) if (e.forgotten_at == null) liveEventIds.push(e.id)
+  }
+  return { liveFactIds, liveTaskIds, liveEventIds }
+}
+
+/**
+ * Rows per INSERT. A statement binds at most 65,535 parameters; facts bind 15 per row,
+ * and an entity may upload 500 live + 5000 deleted.
+ */
+const UPSERT_CHUNK_ROWS = 1000
+
+function chunked<T>(rows: T[], size = UPSERT_CHUNK_ROWS): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size))
+  return out
+}
+
+/** `id IN (...)` over text ids, or FALSE when there are none. */
+function idIn(ids: string[] | undefined) {
+  if (!ids || ids.length === 0) return sql`FALSE`
+  return sql`id IN (${sql.join(
+    ids.map((id) => sql`${id}`),
+    sql`, `,
+  )})`
+}
+
 interface WikiSyncOptions {
   /** Full-dump upsert override (preferred for tests; supersedes upsertEntries). */
   upsertData?: (dump: MemoryDump, userId: string) => Promise<void>
   /** Legacy fact-only upsert override; ignored when upsertData is provided. */
   upsertEntries?: (entries: WikiFact[], userId: string) => Promise<void>
   validateEntityOwnership?: (entityIds: string[], userId: string) => Promise<void>
-  fetchMergedDump?: (entityIds: string[], userId: string) => Promise<MemoryDump>
+  fetchMergedDump?: (
+    entityIds: string[],
+    userId: string,
+    opts?: FetchMergedDumpOptions,
+  ) => Promise<MemoryDump>
   getUser?: typeof userRepository.getOrCreateUserByFirebaseIdentity
   creditService?: Pick<typeof defaultCreditService, 'spendCredits' | 'refundCredit'>
 }
@@ -108,6 +171,12 @@ const MAX_FACTS_PER_ENTITY = 500
 const MAX_TASKS_PER_ENTITY = 200
 const MAX_EVENTS_PER_ENTITY = 500
 const MAX_EDGES_PER_ENTITY = 500
+/**
+ * Upload cap for tombstones / forgotten events per kind. Far above the live caps: the
+ * device prunes them only after a successful sync, so rejecting a burst of deletes (a
+ * document re-ingest) would wedge every later sync. Hollow rows are a few hundred bytes.
+ */
+const MAX_MARKED_PER_ENTITY = 5000
 /** 30-day event retention window in milliseconds — matches runPrune retainEventsFor policy. */
 const WIKI_EVENTS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -118,6 +187,27 @@ const VALID_SOURCE_TYPE = VALID_SYNC_SOURCE_TYPES
 function assertString(value: unknown, label: string): void {
   if (typeof value !== 'string' || value.length === 0) {
     throw new HttpsError('invalid-argument', `${label} must be a non-empty string.`)
+  }
+}
+
+/**
+ * Text of a tombstone (deleted fact/task, forgotten event) is blank by design (#955):
+ * only require a string there, non-empty otherwise.
+ */
+function assertText(value: unknown, label: string, deleted: boolean): void {
+  if (deleted) {
+    if (typeof value !== 'string') {
+      throw new HttpsError('invalid-argument', `${label} must be a string.`)
+    }
+    return
+  }
+  assertString(value, label)
+}
+
+function assertOptionalInteger(value: unknown, label: string): void {
+  if (value === undefined || value === null) return
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
+    throw new HttpsError('invalid-argument', `${label} must be an integer or null.`)
   }
 }
 
@@ -192,8 +282,9 @@ function validateFact(fact: unknown, entityId: string, label: string): void {
       `${label}.entity_id must match the entity key "${entityId}".`,
     )
   }
-  assertString(f.title, `${label}.title`)
-  assertString(f.body, `${label}.body`)
+  const factDeleted = f.deleted_at !== undefined && f.deleted_at !== null
+  assertText(f.title, `${label}.title`, factDeleted)
+  assertText(f.body, `${label}.body`, factDeleted)
   assertString(f.confidence, `${label}.confidence`)
   if (!VALID_CONFIDENCE.has(f.confidence as string)) {
     throw new HttpsError(
@@ -267,7 +358,8 @@ function validateTask(task: unknown, entityId: string, label: string): void {
       `${label}.entity_id must match the entity key "${entityId}".`,
     )
   }
-  assertString(t.description, `${label}.description`)
+  const taskDeleted = t.deleted_at !== undefined && t.deleted_at !== null
+  assertText(t.description, `${label}.description`, taskDeleted)
   assertString(t.status, `${label}.status`)
   assertNumber(t.priority, `${label}.priority`)
   assertNumber(t.created_at, `${label}.created_at`)
@@ -293,7 +385,9 @@ function validateEvent(event: unknown, entityId: string, label: string): void {
     )
   }
   assertString(e.event_type, `${label}.event_type`)
-  assertString(e.summary, `${label}.summary`)
+  assertOptionalInteger(e.forgotten_at, `${label}.forgotten_at`)
+  const forgotten = e.forgotten_at !== undefined && e.forgotten_at !== null
+  assertText(e.summary, `${label}.summary`, forgotten)
   assertNumber(e.created_at, `${label}.created_at`)
 }
 
@@ -313,6 +407,86 @@ function validateEdge(edge: unknown, entityId: string, label: string): void {
   assertString(e.target_id, `${label}.target_id`)
   assertString(e.edge_type, `${label}.edge_type`)
   assertNumber(e.created_at, `${label}.created_at`)
+}
+
+function isMarked(item: unknown, marker: 'deleted_at' | 'forgotten_at'): boolean {
+  if (!item || typeof item !== 'object') return false
+  const value = (item as Record<string, unknown>)[marker]
+  return value !== undefined && value !== null
+}
+
+/** Cap live rows at `max` and marked rows (tombstones / forgotten events) at MAX_MARKED_PER_ENTITY. */
+function assertWithinCaps(
+  entityId: string,
+  kind: 'facts' | 'tasks' | 'events',
+  items: unknown[],
+  marker: 'deleted_at' | 'forgotten_at',
+  max: number,
+): void {
+  const marked = items.filter((item) => isMarked(item, marker)).length
+  const live = items.length - marked
+  if (live > max) {
+    throw new HttpsError(
+      'invalid-argument',
+      `Entity "${entityId}" may not contain more than ${max} ${kind}.`,
+    )
+  }
+  if (marked > MAX_MARKED_PER_ENTITY) {
+    const what = marker === 'deleted_at' ? `deleted ${kind}` : `forgotten ${kind}`
+    throw new HttpsError(
+      'invalid-argument',
+      `Entity "${entityId}" may not contain more than ${MAX_MARKED_PER_ENTITY} ${what}.`,
+    )
+  }
+}
+
+/**
+ * One row per event id, a forgotten copy winning over a live one. ON CONFLICT DO UPDATE
+ * rejects a batch that proposes the same key twice, which would fail the whole sync.
+ */
+export function dedupeEventsById<T extends { id: string; forgotten_at?: number | null }>(
+  events: T[],
+): T[] {
+  const byId = new Map<string, T>()
+  for (const e of events) {
+    const prev = byId.get(e.id)
+    if (!prev || (prev.forgotten_at == null && e.forgotten_at != null)) byId.set(e.id, e)
+  }
+  return [...byId.values()]
+}
+
+/** Request capabilities; anything malformed or absent means "legacy client". */
+export function parseCapabilities(data: unknown): WikiSyncCapabilities {
+  const caps =
+    data && typeof data === 'object' ? (data as Record<string, unknown>).capabilities : undefined
+  const forgottenEvents =
+    !!caps && typeof caps === 'object' && (caps as Record<string, unknown>).forgottenEvents === true
+  return { forgottenEvents }
+}
+
+/**
+ * Blank the text of every tombstone and forgotten event before storage (#955): Cloud SQL
+ * keeps no text for a deleted memory, whatever the client sent. Live rows pass unchanged.
+ */
+export function hollowDeletedForStorage(dump: MemoryDump): MemoryDump {
+  const entities: Record<string, MemoryBundle> = {}
+  for (const [entityId, bundle] of Object.entries(dump.entities)) {
+    entities[entityId] = {
+      ...bundle,
+      facts: (bundle.facts ?? []).map((f) =>
+        f.deleted_at == null
+          ? f
+          : { ...f, title: '', body: '', tags: [], source_ref: null, source_hash: null },
+      ),
+      tasks: (bundle.tasks ?? []).map((t) =>
+        t.deleted_at == null ? t : { ...t, description: '' },
+      ),
+      events: (bundle.events ?? []).map((e) =>
+        e.forgotten_at == null ? e : { ...e, summary: '' },
+      ),
+    }
+  }
+  return { ...dump, entities }
 }
 
 function parseInput(data: unknown): MemoryDump {
@@ -369,24 +543,11 @@ function parseInput(data: unknown): MemoryDump {
     }
     const edges = (b.edges as unknown[] | undefined) ?? []
 
-    if (b.facts.length > MAX_FACTS_PER_ENTITY) {
-      throw new HttpsError(
-        'invalid-argument',
-        `Entity "${entityId}" may not contain more than ${MAX_FACTS_PER_ENTITY} facts.`,
-      )
-    }
-    if (b.tasks.length > MAX_TASKS_PER_ENTITY) {
-      throw new HttpsError(
-        'invalid-argument',
-        `Entity "${entityId}" may not contain more than ${MAX_TASKS_PER_ENTITY} tasks.`,
-      )
-    }
-    if (b.events.length > MAX_EVENTS_PER_ENTITY) {
-      throw new HttpsError(
-        'invalid-argument',
-        `Entity "${entityId}" may not contain more than ${MAX_EVENTS_PER_ENTITY} events.`,
-      )
-    }
+    // Live rows and tombstones are capped separately (#955): uploading tombstones must
+    // not push an entity that sits near a cap into a rejected sync.
+    assertWithinCaps(entityId, 'facts', b.facts, 'deleted_at', MAX_FACTS_PER_ENTITY)
+    assertWithinCaps(entityId, 'tasks', b.tasks, 'deleted_at', MAX_TASKS_PER_ENTITY)
+    assertWithinCaps(entityId, 'events', b.events, 'forgotten_at', MAX_EVENTS_PER_ENTITY)
     if (edges.length > MAX_EDGES_PER_ENTITY) {
       throw new HttpsError(
         'invalid-argument',
@@ -414,11 +575,19 @@ function parseInput(data: unknown): MemoryDump {
   return d.dump as unknown as MemoryDump
 }
 
-async function fetchMergedDump(entityIds: string[], userId: string): Promise<MemoryDump> {
+type WikiDb = Awaited<ReturnType<typeof getDb>>
+
+/** Exported for SQL-level verification; `db` defaults to the Cloud SQL pool. */
+export async function fetchMergedDump(
+  entityIds: string[],
+  userId: string,
+  opts: FetchMergedDumpOptions = {},
+  dbOverride?: WikiDb,
+): Promise<MemoryDump> {
   if (entityIds.length === 0) {
     return { generatedAt: Date.now(), entities: {} }
   }
-  const db = await getDb()
+  const db = dbOverride ?? (await getDb())
   const retentionCutoff = Date.now() - WIKI_EVENTS_RETENTION_MS
 
   // Use SQL window functions (ROW_NUMBER OVER PARTITION BY entity_id) to enforce
@@ -460,6 +629,7 @@ async function fetchMergedDump(entityIds: string[], userId: string): Promise<Mem
     event_type: string
     summary: string
     created_at: string
+    forgotten_at: string | null
   }
   type EdgeRow = {
     id: string
@@ -483,46 +653,54 @@ async function fetchMergedDump(entityIds: string[], userId: string): Promise<Mem
   // can reach this point.
   const arrayLiteral = sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(',')}]`)
 
+  // Live rows and tombstones (facts, tasks) or forget markers (events) rank in separate
+  // partitions, each capped at the live cap: tombstones are kept forever (#955), so a
+  // shared cap would let them crowd every live row out of the response, or the reverse.
   const [factResult, taskResult, eventResult, edgeResult, ontologyResult] = await Promise.all([
     db.execute<FactRow>(sql`
       WITH ranked AS (
         SELECT *,
           ROW_NUMBER() OVER (
-            PARTITION BY entity_id
+            PARTITION BY entity_id, (deleted_at IS NULL)
             ORDER BY deleted_at DESC NULLS LAST, updated_at DESC
           ) AS rn
         FROM llm_wiki_entries
         WHERE entity_id = ANY(${arrayLiteral})
           AND user_id = ${userId}::uuid
       )
-      SELECT * FROM ranked WHERE rn <= ${MAX_FACTS_PER_ENTITY}
+      SELECT * FROM ranked
+      WHERE rn <= ${MAX_FACTS_PER_ENTITY} OR (deleted_at IS NOT NULL AND ${idIn(opts.liveFactIds)})
     `),
     db.execute<TaskRow>(sql`
       WITH ranked AS (
         SELECT *,
           ROW_NUMBER() OVER (
-            PARTITION BY entity_id
+            PARTITION BY entity_id, (deleted_at IS NULL)
             ORDER BY deleted_at DESC NULLS LAST, updated_at DESC
           ) AS rn
         FROM llm_wiki_tasks
         WHERE entity_id = ANY(${arrayLiteral})
           AND user_id = ${userId}::uuid
       )
-      SELECT * FROM ranked WHERE rn <= ${MAX_TASKS_PER_ENTITY}
+      SELECT * FROM ranked
+      WHERE rn <= ${MAX_TASKS_PER_ENTITY} OR (deleted_at IS NOT NULL AND ${idIn(opts.liveTaskIds)})
     `),
     db.execute<EventRow>(sql`
       WITH ranked AS (
         SELECT *,
           ROW_NUMBER() OVER (
-            PARTITION BY entity_id
+            PARTITION BY entity_id, (forgotten_at IS NULL)
             ORDER BY created_at DESC
           ) AS rn
         FROM llm_wiki_events
         WHERE entity_id = ANY(${arrayLiteral})
           AND user_id = ${userId}::uuid
           AND created_at >= ${retentionCutoff}
+          ${opts.includeForgottenEvents ? sql`` : sql`AND forgotten_at IS NULL`}
       )
-      SELECT * FROM ranked WHERE rn <= ${MAX_EVENTS_PER_ENTITY}
+            SELECT * FROM ranked
+      WHERE rn <= ${MAX_EVENTS_PER_ENTITY}
+        OR (forgotten_at IS NOT NULL AND ${idIn(opts.liveEventIds)})
     `),
     db.execute<EdgeRow>(sql`
       WITH ranked AS (
@@ -594,6 +772,7 @@ async function fetchMergedDump(entityIds: string[], userId: string): Promise<Mem
       event_type: r.event_type,
       summary: r.summary,
       created_at: Number(r.created_at),
+      ...(r.forgotten_at != null ? { forgotten_at: Number(r.forgotten_at) } : {}),
     })
   }
 
@@ -622,16 +801,51 @@ async function fetchMergedDump(entityIds: string[], userId: string): Promise<Mem
   return { generatedAt: Date.now(), entities }
 }
 
-async function upsertWikiData(dump: MemoryDump, userId: string): Promise<void> {
-  const db = await getDb()
+/** Exported for SQL-level verification; `db` defaults to the Cloud SQL pool. */
+/**
+ * A tombstone refuses a live upload of the same row, even a newer one (core rule 13). Old
+ * clients (engine 8.x) import a row only when it is strictly newer, so they would never
+ * apply that older tombstone and would keep the memory forever. Move the tombstone's
+ * updated_at past the live copy's so every client version applies it on the way back.
+ */
+async function bumpTombstonesOverLiveUploads(
+  tx: Parameters<Parameters<WikiDb['transaction']>[0]>[0],
+  table: 'llm_wiki_entries' | 'llm_wiki_tasks',
+  userId: string,
+  rows: Array<{ id: string; updated_at: number; deleted_at?: number | null }>,
+): Promise<void> {
+  for (const live of chunked(rows.filter((r) => r.deleted_at == null))) {
+    if (live.length === 0) continue
+    await tx.execute(sql`
+      UPDATE ${sql.identifier(table)} AS t SET updated_at = v.updated_at + 1
+      FROM (VALUES ${sql.join(
+        live.map((r) => sql`(${r.id}::text, ${r.updated_at}::bigint)`),
+        sql`, `,
+      )}) AS v(id, updated_at)
+      WHERE t.user_id = ${userId}::uuid
+        AND t.id = v.id
+        AND t.deleted_at IS NOT NULL
+        AND t.updated_at <= v.updated_at
+    `)
+  }
+}
+
+export async function upsertWikiData(
+  dump: MemoryDump,
+  userId: string,
+  dbOverride?: WikiDb,
+): Promise<void> {
+  const db = dbOverride ?? (await getDb())
+  // Idempotent with the handler's pass: storage never receives tombstone text (#955).
+  const hollowed = hollowDeletedForStorage(dump)
 
   await db.transaction(async (tx) => {
-    for (const [entityId, bundle] of Object.entries(dump.entities)) {
-      if (bundle.facts && bundle.facts.length > 0) {
+    for (const [entityId, bundle] of Object.entries(hollowed.entities)) {
+      for (const facts of chunked(bundle.facts ?? [])) {
         await tx
           .insert(llmWikiEntries)
           .values(
-            bundle.facts.map((f) => ({
+            facts.map((f) => ({
               id: f.id,
               entityId,
               userId,
@@ -661,18 +875,39 @@ async function upsertWikiData(dump: MemoryDump, userId: string): Promise<void> {
               sourceType: sql`excluded.source_type`,
               lastAccessedAt: sql`excluded.last_accessed_at`,
               accessCount: sql`excluded.access_count`,
-              updatedAt: sql`excluded.updated_at`,
+              updatedAt: sql`GREATEST(excluded.updated_at, ${llmWikiEntries.updatedAt})`,
               deletedAt: sql`excluded.deleted_at`,
             },
-            where: sql`excluded.updated_at > ${llmWikiEntries.updatedAt}`,
+            // Last write wins, except a live row never revives a tombstone (core rule 13),
+            // and an incoming tombstone always lands on a live row, even an older one: core
+            // importDump applies tombstones regardless of updated_at. updated_at never moves back.
+            where: sql`(excluded.deleted_at IS NOT NULL AND ${llmWikiEntries.deletedAt} IS NULL) OR (excluded.updated_at > ${llmWikiEntries.updatedAt} AND (${llmWikiEntries.deletedAt} IS NULL OR excluded.deleted_at IS NOT NULL))`,
           })
       }
 
-      if (bundle.tasks && bundle.tasks.length > 0) {
+      // A tombstone keeps no embedding: the vector encodes the deleted text (#955).
+      // (functions' schema mirror does not declare the pgvector column, so raw SQL.)
+      const tombstoneIds = (bundle.facts ?? []).filter((f) => f.deleted_at != null).map((f) => f.id)
+      if (tombstoneIds.length > 0) {
+        await tx.execute(sql`
+          UPDATE llm_wiki_entries SET embedding = NULL
+          WHERE user_id = ${userId}::uuid
+            AND id IN (${sql.join(
+              tombstoneIds.map((id) => sql`${id}`),
+              sql`, `,
+            )})
+            AND deleted_at IS NOT NULL
+            AND embedding IS NOT NULL
+        `)
+      }
+
+      await bumpTombstonesOverLiveUploads(tx, 'llm_wiki_entries', userId, bundle.facts ?? [])
+
+      for (const tasks of chunked(bundle.tasks ?? [])) {
         await tx
           .insert(llmWikiTasks)
           .values(
-            bundle.tasks.map((t) => ({
+            tasks.map((t) => ({
               id: t.id,
               entityId,
               userId,
@@ -691,28 +926,43 @@ async function upsertWikiData(dump: MemoryDump, userId: string): Promise<void> {
               description: sql`excluded.description`,
               status: sql`excluded.status`,
               priority: sql`excluded.priority`,
-              updatedAt: sql`excluded.updated_at`,
+              updatedAt: sql`GREATEST(excluded.updated_at, ${llmWikiTasks.updatedAt})`,
               resolvedAt: sql`excluded.resolved_at`,
               deletedAt: sql`excluded.deleted_at`,
             },
-            where: sql`excluded.updated_at > ${llmWikiTasks.updatedAt}`,
+            // Last write wins, except a live row never revives a tombstone (core rule 13),
+            // and an incoming tombstone always lands on a live row, even an older one: core
+            // importDump applies tombstones regardless of updated_at. updated_at never moves back.
+            where: sql`(excluded.deleted_at IS NOT NULL AND ${llmWikiTasks.deletedAt} IS NULL) OR (excluded.updated_at > ${llmWikiTasks.updatedAt} AND (${llmWikiTasks.deletedAt} IS NULL OR excluded.deleted_at IS NOT NULL))`,
           })
       }
+
+      await bumpTombstonesOverLiveUploads(tx, 'llm_wiki_tasks', userId, bundle.tasks ?? [])
 
       if (bundle.events && bundle.events.length > 0) {
         await tx
           .insert(llmWikiEvents)
           .values(
-            bundle.events.map((e) => ({
+            dedupeEventsById(bundle.events).map((e) => ({
               id: e.id,
               entityId,
               userId,
               eventType: e.event_type,
               summary: e.summary,
               createdAt: e.created_at,
+              forgottenAt: e.forgotten_at ?? null,
             })),
           )
-          .onConflictDoNothing()
+          // Events are immutable except for the forget marker: the first forget wins, is
+          // never cleared, and blanks the summary (#955). Live re-sends are no-ops.
+          .onConflictDoUpdate({
+            target: [llmWikiEvents.id, llmWikiEvents.userId],
+            set: {
+              forgottenAt: sql`excluded.forgotten_at`,
+              summary: sql`''`,
+            },
+            where: sql`excluded.forgotten_at IS NOT NULL AND ${llmWikiEvents.forgottenAt} IS NULL`,
+          })
       }
 
       if (bundle.edges && bundle.edges.length > 0) {
@@ -773,7 +1023,8 @@ export const wikiSyncHandler = async (
     throw new HttpsError('failed-precondition', 'Firebase user email is required.')
   }
 
-  const dump = parseInput(request.data)
+  const dump = hollowDeletedForStorage(parseInput(request.data))
+  const capabilities = parseCapabilities(request.data)
 
   const getUser =
     options.getUser ?? ((args) => userRepository.getOrCreateUserByFirebaseIdentity(args))
@@ -851,10 +1102,14 @@ export const wikiSyncHandler = async (
     throw new HttpsError('internal', 'Failed to sync wiki data.')
   }
 
+  const fetchOpts: FetchMergedDumpOptions = {
+    includeForgottenEvents: capabilities.forgottenEvents,
+    ...liveIdsInDump(dump),
+  }
   const remoteDump = options.fetchMergedDump
-    ? await options.fetchMergedDump(entityIds, user.id)
+    ? await options.fetchMergedDump(entityIds, user.id, fetchOpts)
     : entityIds.length > 0
-      ? await fetchMergedDump(entityIds, user.id)
+      ? await fetchMergedDump(entityIds, user.id, fetchOpts)
       : { generatedAt: Date.now(), entities: {} }
 
   return { remoteDump }

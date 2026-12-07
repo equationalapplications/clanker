@@ -514,6 +514,9 @@ export function useAIChat({ characterId, userId, character }: UseAIChatProps): U
       // Refetch from SQLite on transient failures — the user message was already persisted
       // at the start of mutationFn, so rolling back the optimistic cache would hide it.
       if (firebaseCode !== 'functions/failed-precondition' && !isInsufficientCredits) {
+        // sendMessage swallows the mutateAsync rethrow (#923), so this is the only route
+        // to Crashlytics for unexpected failures. Credit exhaustion is expected; skip it.
+        reportError(err, `chat:${characterId}:send`)
         queryClient.invalidateQueries({
           queryKey: messageKeys.list(characterId, userId),
         })
@@ -529,6 +532,11 @@ export function useAIChat({ characterId, userId, character }: UseAIChatProps): U
       turnInFlightRef.current = true
       try {
         await aiMessageMutation.mutateAsync(message)
+      } catch {
+        // onError owns and logs failure reporting (setError, usage snapshot,
+        // refetch, console.error); this swallow only stops the mutateAsync
+        // re-throw surfacing a second time via the global unhandled-rejection
+        // handler (#923). Same no-throw contract as `sendPhoto`.
       } finally {
         turnInFlightRef.current = false
       }
