@@ -54,6 +54,8 @@ const ALLOWLIST = {
     package: 'zod',
     reason: '@expo/cli pins zod ^3.25.76; build-time CLI path only',
     added: '2026-10-25',
+    // Only expo's nested copy; a vulnerable runtime zod anywhere else still fails.
+    nodePrefixes: ['node_modules/expo/node_modules/'],
   },
   // TODO(2026-12-15): remove when #991 merges.
   // Time-boxed, owner-authorized (2026-12-07): cross-spawn, websocket-driver
@@ -82,6 +84,13 @@ function isExpired(entry, now = Date.now()) {
   const end = Date.parse(`${entry.expires}T23:59:59.999Z`)
   // Fail closed: an unreadable date counts as expired.
   return Number.isNaN(end) || now > end
+}
+
+// An entry with `nodePrefixes` applies only when every vulnerable install path matches one.
+function inScope(entry, vuln) {
+  if (!entry.nodePrefixes) return true
+  const nodes = vuln.nodes ?? []
+  return nodes.length > 0 && nodes.every((n) => entry.nodePrefixes.some((p) => n.startsWith(p)))
 }
 
 const GITHUB_ADVISORY_URL = /GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}/i
@@ -126,7 +135,8 @@ for (const [name, vuln] of Object.entries(vulnerabilities)) {
       offenders.set(id ?? via.title ?? name, { name, title: via.title })
       continue
     }
-    if (ALLOWLIST[id] && !isExpired(ALLOWLIST[id])) tolerated.add(id)
+    if (ALLOWLIST[id] && !isExpired(ALLOWLIST[id]) && inScope(ALLOWLIST[id], vuln))
+      tolerated.add(id)
     else offenders.set(id, { name, title: via.title })
   }
 }
