@@ -10,6 +10,7 @@ import {
 } from '~/utilities/checkoutStateStore'
 import { resolveCheckoutAttemptId } from '~/utilities/checkoutAttemptId'
 import { resolveCheckoutUid } from '~/utilities/resolveCheckoutUid'
+import { logEvent } from '~/services/analyticsService'
 
 export default function CheckoutCancel() {
   const router = useRouter()
@@ -25,9 +26,20 @@ export default function CheckoutCancel() {
     hasTriggeredRef.current = true
 
     const uid = await resolveCheckoutUid()
-    if (attemptId && uid) {
-      const existing = readCheckoutAttempts(uid)[attemptId]
+    const existing = attemptId && uid ? readCheckoutAttempts(uid)[attemptId] : undefined
 
+    // The user came back from Stripe Checkout without paying. Only a still-pending
+    // attempt counts: a reload, a history revisit after paying, or a bare visit
+    // with no matching attempt must not log a cancel.
+    if (existing?.status === 'pending' && attemptId) {
+      logEvent('checkout_cancelled', {
+        product_type: existing.productType,
+        platform: 'web',
+        attempt_id: attemptId,
+      })
+    }
+
+    if (attemptId && uid) {
       if (existing) {
         const nextRecord = {
           ...existing,
@@ -57,6 +69,12 @@ export default function CheckoutCancel() {
     await completeCancelAttempt()
     router.back()
   }, [completeCancelAttempt, router])
+
+  // Record the cancel as soon as the page mounts, so leaving within the
+  // redirect delay still logs it. completeCancelAttempt runs once per mount.
+  useEffect(() => {
+    void completeCancelAttempt()
+  }, [completeCancelAttempt])
 
   useEffect(() => {
     const timer = setTimeout(() => {

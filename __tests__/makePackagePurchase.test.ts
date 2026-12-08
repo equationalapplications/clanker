@@ -4,6 +4,7 @@ const mockGetCurrentUser = jest.fn()
 const mockUpsertCheckoutAttempt = jest.fn()
 const mockPublish = jest.fn()
 const mockClose = jest.fn()
+const mockLogEvent = jest.fn()
 const mockCreateCheckoutChannel = jest.fn(() => ({
   publish: mockPublish,
   subscribe: jest.fn(),
@@ -55,6 +56,10 @@ jest.mock('~/utilities/checkoutStateStore', () => ({
 
 jest.mock('~/utilities/checkoutChannel', () => ({
   createCheckoutChannel: mockCreateCheckoutChannel,
+}))
+
+jest.mock('~/services/analyticsService', () => ({
+  logEvent: (...args: unknown[]) => mockLogEvent(...args),
 }))
 
 jest.mock('expo-crypto', () => ({
@@ -339,5 +344,128 @@ describe('makePackagePurchase', () => {
     expect(purchaseProductMock).toHaveBeenCalledWith('monthly_20_subscription:monthly-usd-20')
     expect(purchasePackageStripeMock).not.toHaveBeenCalled()
     expect(openURLMock).not.toHaveBeenCalled()
+  })
+
+  describe('checkout funnel analytics', () => {
+    it('logs begin_checkout with product and price before redirecting on web', async () => {
+      await withMockWindowLocation(async () => {
+        const { makePackagePurchase } = createHarness('web')
+
+        await makePackagePurchase('payg')
+
+        expect(mockLogEvent).toHaveBeenCalledTimes(1)
+        expect(mockLogEvent).toHaveBeenCalledWith(
+          'begin_checkout',
+          expect.objectContaining({
+            product_type: 'payg',
+            platform: 'web',
+            currency: 'USD',
+            value: 10,
+            items: [{ item_id: 'credit_pack', item_name: 'payg', price: 10, quantity: 1 }],
+            attempt_id: 'attempt-web-uuid',
+          }),
+        )
+      })
+    })
+
+    it('logs begin_checkout for the monthly subscription on native', async () => {
+      const { makePackagePurchase } = createHarness('android')
+
+      await makePackagePurchase('monthly_20')
+
+      expect(mockLogEvent).toHaveBeenCalledWith(
+        'begin_checkout',
+        expect.objectContaining({ product_type: 'monthly_20', platform: 'android', value: 20 }),
+      )
+      expect(mockLogEvent).not.toHaveBeenCalledWith('checkout_cancelled', expect.anything())
+    })
+
+    it('logs checkout_cancelled when the native store sheet is dismissed', async () => {
+      const { makePackagePurchase, purchaseProductMock } = createHarness('ios')
+      purchaseProductMock.mockResolvedValueOnce(null)
+
+      await makePackagePurchase('payg')
+
+      expect(mockLogEvent.mock.calls.map((call) => call[0])).toEqual([
+        'begin_checkout',
+        'checkout_cancelled',
+      ])
+      // Same item_id RevenueCat reports on the server-side purchase event.
+      expect(mockLogEvent.mock.calls[0][1].items[0].item_id).toBe('credit_100')
+      expect(mockLogEvent).toHaveBeenLastCalledWith(
+        'checkout_cancelled',
+        expect.objectContaining({ product_type: 'payg', platform: 'ios' }),
+      )
+    })
+
+    it('logs checkout_failed when the purchase throws', async () => {
+      const { makePackagePurchase, purchaseProductMock } = createHarness('ios')
+      purchaseProductMock.mockRejectedValueOnce(new Error('store unavailable'))
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+
+      try {
+        await expect(makePackagePurchase('payg')).rejects.toThrow('store unavailable')
+        expect(mockLogEvent).toHaveBeenLastCalledWith(
+          'checkout_failed',
+          expect.objectContaining({ product_type: 'payg', error_code: 'unknown' }),
+        )
+      } finally {
+        consoleErrorSpy.mockRestore()
+      }
+    })
+
+    it('logs checkout_failed with a code, never the raw message, when Stripe returns no URL', async () => {
+      await withMockWindowLocation(async () => {
+        const { makePackagePurchase, purchasePackageStripeMock } = createHarness('web')
+        purchasePackageStripeMock.mockResolvedValue({ data: '' })
+        const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          await expect(makePackagePurchase('payg')).rejects.toThrow()
+          const failed = mockLogEvent.mock.calls.find((c) => c[0] === 'checkout_failed')
+          expect(failed?.[1]).toEqual(
+            expect.objectContaining({
+              error_code: 'no_checkout_url',
+              attempt_id: 'attempt-web-uuid',
+            }),
+          )
+          expect(failed?.[1]).not.toHaveProperty('error_message')
+        } finally {
+          consoleErrorSpy.mockRestore()
+        }
+      })
+    })
+
+    it('uses the Firebase error code when the checkout function rejects', async () => {
+      await withMockWindowLocation(async () => {
+        const { makePackagePurchase, purchasePackageStripeMock } = createHarness('web')
+        purchasePackageStripeMock.mockRejectedValue(
+          Object.assign(new Error('server said something specific'), {
+            code: 'functions/already-exists',
+          }),
+        )
+        const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          await expect(makePackagePurchase('monthly_20')).rejects.toThrow()
+          expect(mockLogEvent).toHaveBeenLastCalledWith(
+            'checkout_failed',
+            expect.objectContaining({ error_code: 'functions/already-exists' }),
+          )
+        } finally {
+          consoleErrorSpy.mockRestore()
+        }
+      })
+    })
+
+    it('does not log funnel events for the disabled monthly_50 product', async () => {
+      const { makePackagePurchase } = createHarness('ios')
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+
+      try {
+        await expect(makePackagePurchase('monthly_50')).rejects.toThrow()
+        expect(mockLogEvent).not.toHaveBeenCalled()
+      } finally {
+        consoleErrorSpy.mockRestore()
+      }
+    })
   })
 })
