@@ -220,7 +220,7 @@ export default function SubscribeScreen() {
                 • Document conversion — 200 Power
               </Text>
               <Text variant="bodyMedium" style={styles.pricingRow}>
-                • Voice session — 500 to connect + 500 / min
+                • Voice session — 200 / min
               </Text>
               <Text variant="bodyMedium" style={styles.pricingRow}>
                 • Agent turns — 100 Power / loop

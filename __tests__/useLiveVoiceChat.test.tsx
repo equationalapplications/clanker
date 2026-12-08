@@ -160,11 +160,11 @@ describe('useLiveVoiceChat', () => {
     )
   })
 
-  test('startCall shows alert if credits are below the new gate of 500', async () => {
+  test('startCall shows alert if credits are below the gate of 200', async () => {
     mockUseCharacter.mockReturnValue({
       data: { id: 'char1', voice: 'en-US', save_to_cloud: 1, cloud_id: CLOUD_ID },
     })
-    mockUseCurrentPlan.mockReturnValue({ remainingCredits: 499 })
+    mockUseCurrentPlan.mockReturnValue({ remainingCredits: 199 })
 
     let hookRef: ReturnType<typeof useLiveVoiceChat> | null = null
     await act(async () => {
