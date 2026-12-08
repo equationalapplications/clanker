@@ -114,9 +114,8 @@ export default function Support() {
           </Text>
           <Text variant="bodyMedium" style={styles.bodyText}>
             A text chat reply in the Chat tab uses 100–300 Power. Live real-time voice in the Talk
-            tab uses 500 Power to connect plus 500 Power per minute. Generating an image uses 200
-            Power, converting a document uses 200 Power, and each agent turn uses 100 Power per
-            loop.{' '}
+            tab uses 200 Power per minute. Generating an image uses 200 Power, converting a document
+            uses 200 Power, and each agent turn uses 100 Power per loop.{' '}
             <Text style={styles.inlineLink} onPress={onPressRealTimeVoice}>
               See how live voice works in action
             </Text>

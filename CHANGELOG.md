@@ -1,3 +1,32 @@
+# [35.0.0](https://github.com/equationalapplications/clanker/compare/v34.0.3...v35.0.0) (2026-12-07)
+
+
+### Bug Fixes
+
+* **#923:** sendMessage swallows the failure onError already reported ([23f869a](https://github.com/equationalapplications/clanker/commit/23f869a1c8376d19f0e294c808d2f15c23c6bf9f)), closes [#923](https://github.com/equationalapplications/clanker/issues/923)
+* **chat:** report unexpected text-send failures to Crashlytics ([3f76311](https://github.com/equationalapplications/clanker/commit/3f763114125a29a1adc634a9dfbf81f626e50a59)), closes [#923](https://github.com/equationalapplications/clanker/issues/923)
+* **wiki-sync:** cap live and forgotten events separately in the response ([17885a7](https://github.com/equationalapplications/clanker/commit/17885a7cc83b1ac97ad8a4cf69de12f70b652e40))
+* **wiki-sync:** cap tombstones separately and harden deletion upload ([ba3f09c](https://github.com/equationalapplications/clanker/commit/ba3f09cce6c87065769beee143591a3dedc8112c))
+* **wiki-sync:** chunk upserts, bump refused tombstones, return them to holders ([edf2d9d](https://github.com/equationalapplications/clanker/commit/edf2d9d138a68c49a42b92f117b7daae657053ae))
+* **wiki-sync:** keep forgotten events past local retention on import ([524a797](https://github.com/equationalapplications/clanker/commit/524a79741ab50197e05bff194aeff93c1bbd9621))
+* **wiki-sync:** let late tombstones land and stop delete bursts wedging sync ([d620a22](https://github.com/equationalapplications/clanker/commit/d620a2256057af5e1873f3d1cfac06d56aff9865))
+* **wiki-sync:** return forget markers for events the client uploads live ([40751b9](https://github.com/equationalapplications/clanker/commit/40751b9901dbb6dff506576cd3d96770aad57d71))
+* **wiki-sync:** strip OKF text fields from deleted tasks and facts ([d39b301](https://github.com/equationalapplications/clanker/commit/d39b301e6cb419946e7d487c2559e0f441160300))
+* **wiki:** leave a lingering error state before a manual memory sync ([bfefa5c](https://github.com/equationalapplications/clanker/commit/bfefa5c02e5094a1d676d4bebd508fa7b72844a8))
+* **wiki:** route manual memory sync through the shared wire helpers ([ad7fdc4](https://github.com/equationalapplications/clanker/commit/ad7fdc47f753738c232345dcad37991d647db5e6))
+* **wikiSync:** hollow tombstones, tombstone-wins, events.forgotten_at ([#955](https://github.com/equationalapplications/clanker/issues/955)) ([37fe117](https://github.com/equationalapplications/clanker/commit/37fe1176a39835ccc93d2db650ebaae66275b29e))
+* **wiki:** upload hollow tombstones so deleted memories stop coming back ([#955](https://github.com/equationalapplications/clanker/issues/955)) ([434fe5c](https://github.com/equationalapplications/clanker/commit/434fe5ca08ad6deea0b39faadd989450f06d0766))
+
+
+### chore
+
+* **release:** require a native store build for the purchases 11 train ([5c5cdad](https://github.com/equationalapplications/clanker/commit/5c5cdadc9b9ce87bbc8ce41c636aed98b26fbe3f)), closes [#973](https://github.com/equationalapplications/clanker/issues/973) [#970](https://github.com/equationalapplications/clanker/issues/970)
+
+
+### BREAKING CHANGES
+
+* **release:** this train ships native changes (react-native-purchases 10 -> 11 via #942,
+
 ## [34.0.3](https://github.com/equationalapplications/clanker/compare/v34.0.2...v34.0.3) (2026-11-14)
 
 

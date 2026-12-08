@@ -34,7 +34,7 @@ export interface UseLiveVoiceChatReturn {
   cancelCall: () => void
 }
 
-const MIN_CREDITS_FOR_CALL = 500
+const MIN_CREDITS_FOR_CALL = 200
 
 /** Controller hook that wires liveVoiceMachine to hardware I/O, app lifecycle, and navigation. */
 export function useLiveVoiceChat(characterId: string): UseLiveVoiceChatReturn {
