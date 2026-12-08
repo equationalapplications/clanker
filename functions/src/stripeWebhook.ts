@@ -14,7 +14,6 @@ import { stripeEventDedupeService } from './services/stripeEventDedupeService.js
 import {
   CREDIT_PACK_AMOUNT,
   CREDIT_PACK_EXPIRY_MS,
-  FIRST_PURCHASE_MULTIPLIER,
   STARTER_PACK_AMOUNT,
   SUBSCRIPTION_CREDITS_BY_TIER,
   type SubscriptionTier,
@@ -78,8 +77,20 @@ interface StripeWebhookDeps {
   unmarkEventProcessed: (eventId: string) => Promise<void>
   expireProcessingClaim: (eventId: string) => Promise<void>
   getLastProcessedChargeRefundTotal: (chargeId: string) => Promise<number>
-  /** True when the user already has a paid grant other than `excludeReferenceId`. */
-  hasPaidGrant?: (userId: string, excludeReferenceId?: string) => Promise<boolean>
+  /**
+   * Grants a paid purchase, doubling the user's first paid grant atomically
+   * (see creditService.grantPaidCredits). When absent (unit tests), the base
+   * amount is granted through addCredits/renewSubscriptionCredits.
+   */
+  grantPaidCredits?: (params: {
+    userId: string
+    baseAmount: number
+    expiresAt: Date
+    kind: 'subscription' | 'one_time'
+    referenceId: string
+  }) => Promise<{ granted: boolean; amount: number }>
+  /** Power actually granted under `referenceId`, for exact refund clawbacks. */
+  getGrantAmount?: (userId: string, referenceId: string) => Promise<number | null>
 }
 
 const defaultDeps: StripeWebhookDeps = {
@@ -168,33 +179,39 @@ const defaultDeps: StripeWebhookDeps = {
   async getLastProcessedChargeRefundTotal(chargeId: string) {
     return creditService.getLastProcessedChargeRefundTotal(chargeId)
   },
-  async hasPaidGrant(userId: string, excludeReferenceId?: string) {
-    return creditService.hasPaidGrant(userId, excludeReferenceId)
+  async grantPaidCredits(params: {
+    userId: string
+    baseAmount: number
+    expiresAt: Date
+    kind: 'subscription' | 'one_time'
+    referenceId: string
+  }) {
+    return creditService.grantPaidCredits(params)
+  },
+  async getGrantAmount(userId: string, referenceId: string) {
+    return creditService.getGrantAmount(userId, referenceId)
   },
 }
 
-/**
- * Power for a paid grant, doubled when it is the user's first paid grant.
- * Never throws: on a lookup failure it grants the base amount.
- */
-async function withFirstPurchaseBonus(
+/** Grants a paid purchase with the first-purchase bonus applied atomically. */
+async function grantPaid(
   deps: StripeWebhookDeps,
-  userId: string,
-  baseAmount: number,
-  referenceId: string,
-): Promise<number> {
-  if (!deps.hasPaidGrant) return baseAmount
-  try {
-    const hasPrior = await deps.hasPaidGrant(userId, referenceId)
-    return hasPrior ? baseAmount : baseAmount * FIRST_PURCHASE_MULTIPLIER
-  } catch (err) {
-    logger.error('first-purchase bonus lookup failed; granting base amount', {
-      err,
-      userId,
-      referenceId,
-    })
-    return baseAmount
+  params: {
+    userId: string
+    baseAmount: number
+    expiresAt: Date
+    kind: 'subscription' | 'one_time'
+    referenceId: string
+  },
+): Promise<{ granted: boolean; amount: number }> {
+  if (deps.grantPaidCredits) return deps.grantPaidCredits(params)
+  const { userId, baseAmount, expiresAt, kind, referenceId } = params
+  if (kind === 'subscription') {
+    const granted = await deps.renewSubscriptionCredits(userId, baseAmount, expiresAt, referenceId)
+    return { granted, amount: baseAmount }
   }
+  await deps.addCredits(userId, baseAmount, expiresAt, 'one_time', referenceId)
+  return { granted: true, amount: baseAmount }
 }
 
 type StripeExpandableId = string | { id?: string } | null | undefined
@@ -624,18 +641,13 @@ export async function handleCheckoutCompleted(
           if (typeof periodEnd === 'number' && Number.isFinite(periodEnd)) {
             const cycleEnd = new Date(periodEnd * 1000)
             const referenceId = `sub_${subscriptionId}_${periodEnd}`
-            const amount = await withFirstPurchaseBonus(
-              deps,
-              user.id,
-              SUBSCRIPTION_CREDITS_BY_TIER[tier],
+            const { granted } = await grantPaid(deps, {
+              userId: user.id,
+              baseAmount: SUBSCRIPTION_CREDITS_BY_TIER[tier],
+              expiresAt: cycleEnd,
+              kind: 'subscription',
               referenceId,
-            )
-            const granted = await deps.renewSubscriptionCredits(
-              user.id,
-              amount,
-              cycleEnd,
-              referenceId,
-            )
+            })
             logger.info(
               granted
                 ? 'checkout.session.completed: subscription credits granted'
@@ -663,8 +675,13 @@ export async function handleCheckoutCompleted(
 
   if (totalCreditPackQty > 0 && totalPackPower > 0) {
     const expiresAt = new Date(Date.now() + CREDIT_PACK_EXPIRY_MS)
-    const credits = await withFirstPurchaseBonus(deps, user.id, totalPackPower, session.id)
-    await deps.addCredits(user.id, credits, expiresAt, 'one_time', session.id)
+    const { amount: credits } = await grantPaid(deps, {
+      userId: user.id,
+      baseAmount: totalPackPower,
+      expiresAt,
+      kind: 'one_time',
+      referenceId: session.id,
+    })
     logger.info('checkout.session.completed: credits added', {
       email: customerEmail,
       credits,
@@ -759,13 +776,13 @@ export async function handleSubscriptionUpdated(
     if (typeof periodEnd === 'number' && Number.isFinite(periodEnd)) {
       const cycleEnd = new Date(periodEnd * 1000)
       const referenceId = `sub_${sub.id}_${periodEnd}`
-      const amount = await withFirstPurchaseBonus(
-        deps,
-        user.id,
-        SUBSCRIPTION_CREDITS_BY_TIER[tier],
+      const { granted: renewed } = await grantPaid(deps, {
+        userId: user.id,
+        baseAmount: SUBSCRIPTION_CREDITS_BY_TIER[tier],
+        expiresAt: cycleEnd,
+        kind: 'subscription',
         referenceId,
-      )
-      const renewed = await deps.renewSubscriptionCredits(user.id, amount, cycleEnd, referenceId)
+      })
       logger.info(
         renewed
           ? 'customer.subscription.updated: subscription credits renewed'
@@ -847,20 +864,29 @@ export async function handleInvoicePaymentSucceeded(
             stripeSub as unknown as { items?: { data?: Array<{ price?: { id?: string } }> } }
           ).items?.data?.[0]?.price?.id
           const cycleTier = cyclePriceId ? getTierByPriceId(cyclePriceId, priceIds) : undefined
-          const baseAmount = SUBSCRIPTION_CREDITS_BY_TIER[cycleTier ?? 'monthly_20']
-          const amount = await withFirstPurchaseBonus(deps, user.id, baseAmount, referenceId)
-          const renewed = await deps.renewSubscriptionCredits(
-            user.id,
-            amount,
-            new Date(periodEnd * 1000),
-            referenceId,
-          )
-          logger.info(
-            renewed
-              ? 'invoice.payment_succeeded: subscription credits renewed'
-              : 'invoice.payment_succeeded: subscription credits already granted (idempotent)',
-            { email: customerEmail, invoiceId: invoice.id },
-          )
+          if (!cycleTier) {
+            // Same as customer.subscription.updated: never guess a tier (and grant Pro)
+            // for a price we don't recognise.
+            logger.warn('invoice.payment_succeeded: unknown subscription price, skipping grant', {
+              invoiceId: invoice.id,
+              subscriptionId,
+              priceId: cyclePriceId,
+            })
+          } else {
+            const { granted: renewed } = await grantPaid(deps, {
+              userId: user.id,
+              baseAmount: SUBSCRIPTION_CREDITS_BY_TIER[cycleTier],
+              expiresAt: new Date(periodEnd * 1000),
+              kind: 'subscription',
+              referenceId,
+            })
+            logger.info(
+              renewed
+                ? 'invoice.payment_succeeded: subscription credits renewed'
+                : 'invoice.payment_succeeded: subscription credits already granted (idempotent)',
+              { email: customerEmail, invoiceId: invoice.id },
+            )
+          }
         }
       }
     }
@@ -901,8 +927,13 @@ export async function handleInvoicePaymentSucceeded(
   const invoicePackPower = getPackPowerFromInvoice(invoice, priceIds)
   if (invoicePackPower > 0 && invoice.id) {
     const expiresAt = new Date(Date.now() + CREDIT_PACK_EXPIRY_MS)
-    const credits = await withFirstPurchaseBonus(deps, user.id, invoicePackPower, invoice.id)
-    await deps.addCredits(user.id, credits, expiresAt, 'one_time', invoice.id)
+    const { amount: credits } = await grantPaid(deps, {
+      userId: user.id,
+      baseAmount: invoicePackPower,
+      expiresAt,
+      kind: 'one_time',
+      referenceId: invoice.id,
+    })
     logger.info('invoice.payment_succeeded: credits added', {
       email: customerEmail,
       credits,
@@ -928,21 +959,73 @@ export async function handleChargeRefunded(
   let creditPackQty = 0
   let packPower = 0
   let isSubscriptionRefund = false
+  // referenceId the purchase was granted under, so the clawback uses the Power
+  // actually granted (including any first-purchase bonus).
+  let grantReferenceId: string | null = null
   type ChargeWithInvoice = { invoice?: string | { id: string } }
   const invoiceRef = (charge as unknown as ChargeWithInvoice).invoice
 
   if (invoiceRef) {
     const invoiceId = typeof invoiceRef === 'string' ? invoiceRef : invoiceRef.id
     const invoice = await stripe.invoices.retrieve(invoiceId)
-    isSubscriptionRefund = !!invoice.parent?.subscription_details?.subscription
+    const subscriptionRef = invoice.parent?.subscription_details?.subscription
+    isSubscriptionRefund = !!subscriptionRef
     creditPackQty = getCreditPackQuantityFromInvoice(invoice, priceIds)
     packPower = getPackPowerFromInvoice(invoice, priceIds)
+    if (creditPackQty > 0) {
+      grantReferenceId = invoice.id ?? null
+    } else if (subscriptionRef) {
+      const subscriptionId =
+        typeof subscriptionRef === 'string' ? subscriptionRef : subscriptionRef.id
+      const periodEnd = invoice.lines?.data?.find((l) => l?.period?.end)?.period?.end
+      if (subscriptionId && typeof periodEnd === 'number') {
+        grantReferenceId = `sub_${subscriptionId}_${periodEnd}`
+      }
+    }
   }
 
   // Backward-compatible fallback for older charges that may have metadata set directly.
   if (creditPackQty === 0 && isCreditPackPriceId(charge.metadata?.price_id, priceIds)) {
     creditPackQty = Number(charge.metadata?.quantity ?? 1)
     packPower = getPackPowerByPriceId(charge.metadata?.price_id, priceIds) * creditPackQty
+    if (typeof charge.metadata?.checkout_session_id === 'string') {
+      grantReferenceId = charge.metadata.checkout_session_id
+    }
+  }
+
+  // Payment-mode Checkout charges have no invoice: find the Checkout Session
+  // (the pack was granted under session.id) and classify from its line items.
+  const paymentIntentId = getStripeId(charge.payment_intent as StripeExpandableId)
+  if (creditPackQty === 0 && !isSubscriptionRefund && paymentIntentId) {
+    try {
+      const sessions = await stripe.checkout.sessions.list({
+        payment_intent: paymentIntentId,
+        limit: 1,
+      })
+      const session = sessions.data[0]
+      if (session) {
+        const lineItems = await stripe.checkout.sessions.listLineItems(session.id, { limit: 100 })
+        for (const item of lineItems.data) {
+          const priceId = item.price?.id
+          if (isCreditPackPriceId(priceId, priceIds)) {
+            const qty = item.quantity ?? 1
+            creditPackQty += qty
+            packPower += getPackPowerByPriceId(priceId, priceIds) * qty
+          }
+        }
+        if (creditPackQty > 0) grantReferenceId = session.id
+      }
+    } catch (err) {
+      logger.warn('charge.refunded: checkout session lookup failed', {
+        chargeId: charge.id,
+        err,
+      })
+    }
+  }
+
+  let grantedPower: number | null = null
+  if (grantReferenceId && deps.getGrantAmount) {
+    grantedPower = await deps.getGrantAmount(user.id, grantReferenceId)
   }
 
   if (creditPackQty > 0) {
@@ -957,7 +1040,7 @@ export async function handleChargeRefunded(
       return
     }
 
-    const totalCredits = packPower
+    const totalCredits = grantedPower ?? packPower
     const targetTotalDeduction =
       charge.amount > 0 ? Math.floor(totalCredits * (charge.amount_refunded / charge.amount)) : 0
     const previousTargetDeduction =
@@ -992,6 +1075,26 @@ export async function handleChargeRefunded(
       cancelAtPeriodEnd: false,
     })
     logger.info('charge.refunded: subscription cancelled', { userId: user.id, chargeId: charge.id })
+    // Claw back this cycle's Power pro-rata to the refund (first cycles may
+    // include the first-purchase bonus).
+    if (grantedPower && grantedPower > 0 && charge.amount > 0) {
+      const previouslyRefunded = await deps.getLastProcessedChargeRefundTotal(charge.id)
+      const target = Math.floor(grantedPower * (charge.amount_refunded / charge.amount))
+      const previous = Math.floor(grantedPower * (previouslyRefunded / charge.amount))
+      const creditsToDeduct = target - previous
+      if (creditsToDeduct > 0) {
+        await deps.adjustCredits(
+          user.id,
+          -creditsToDeduct,
+          'stripe_refund',
+          `${charge.id}_${charge.amount_refunded}`,
+        )
+        logger.info('charge.refunded: subscription credits deducted', {
+          chargeId: charge.id,
+          credits: creditsToDeduct,
+        })
+      }
+    }
     await emitStripeRefund(deps, {
       firebaseUid: user.firebaseUid,
       transactionId: charge.id,

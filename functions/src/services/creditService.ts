@@ -6,7 +6,8 @@ import { subscriptions, creditTransactions, creditSpendEvents } from '../db/sche
 import type { TransactionType } from '../db/schema.js'
 import type * as schema from '../db/schema.js'
 import {
-  SIGNUP_CREDIT_AMOUNT,
+  FIRST_PURCHASE_MULTIPLIER,
+  TRIAL_ELIGIBLE_SIGNUP_AMOUNT,
   TRIAL_CLAIM_DAYS,
   TRIAL_DAILY_CLAIM_AMOUNT,
 } from '../constants/credits.js'
@@ -522,6 +523,99 @@ export const createCreditService = (deps: CreditServiceDeps = { getDb }) => {
     },
 
     /**
+     * Grants a paid purchase (subscription cycle or pack), doubling it when it
+     * is the user's first paid grant. The bonus decision and the insert run in
+     * one transaction under a lock on the user's subscriptions row, so two
+     * first purchases processed at once can't both be doubled.
+     *
+     * Idempotent per (userId, kind, referenceId): a retry returns the stored
+     * amount instead of recomputing the bonus. Lookup errors throw so the
+     * provider retries rather than granting a silently reduced amount.
+     */
+    async grantPaidCredits(params: {
+      userId: string
+      baseAmount: number
+      expiresAt: Date
+      kind: 'subscription' | 'one_time'
+      referenceId: string
+    }): Promise<{ granted: boolean; amount: number }> {
+      const { userId, baseAmount, expiresAt, kind, referenceId } = params
+      const db = await deps.getDb()
+      return await db.transaction(async (tx: DbTx) => {
+        await tx
+          .insert(subscriptions)
+          .values({ userId })
+          .onConflictDoNothing({ target: subscriptions.userId })
+        await tx
+          .select({ userId: subscriptions.userId })
+          .from(subscriptions)
+          .where(eq(subscriptions.userId, userId))
+          .limit(1)
+          .for('update')
+
+        const existing = await tx
+          .select({ initialAmount: creditTransactions.initialAmount })
+          .from(creditTransactions)
+          .where(
+            and(
+              eq(creditTransactions.userId, userId),
+              eq(creditTransactions.reason, kind),
+              eq(creditTransactions.referenceId, referenceId),
+            ),
+          )
+          .limit(1)
+        if (existing.length > 0) {
+          return { granted: false, amount: existing[0].initialAmount ?? baseAmount }
+        }
+
+        const prior = await tx
+          .select({ id: creditTransactions.id })
+          .from(creditTransactions)
+          .where(
+            and(
+              eq(creditTransactions.userId, userId),
+              inArray(creditTransactions.transactionType, ['subscription', 'one_time']),
+              gt(creditTransactions.delta, 0),
+            ),
+          )
+          .limit(1)
+        const amount = prior.length > 0 ? baseAmount : baseAmount * FIRST_PURCHASE_MULTIPLIER
+
+        const inserted = await tx
+          .insert(creditTransactions)
+          .values({
+            userId,
+            delta: amount,
+            reason: kind,
+            referenceId,
+            initialAmount: amount,
+            remainingBalance: amount,
+            transactionType: kind,
+            expiresAt,
+          })
+          .returning({ id: creditTransactions.id })
+
+        if (kind === 'subscription') {
+          // A new cycle replaces the previous cycle's Power (same as renewSubscriptionCredits).
+          await tx
+            .update(creditTransactions)
+            .set({ expiresAt: sql`NOW()` })
+            .where(
+              and(
+                eq(creditTransactions.userId, userId),
+                eq(creditTransactions.transactionType, 'subscription'),
+                gt(creditTransactions.expiresAt, sql`NOW()`),
+                ne(creditTransactions.id, inserted[0].id),
+              ),
+            )
+        }
+
+        await syncSubscriptionCache(tx, userId)
+        return { granted: true, amount }
+      })
+    },
+
+    /**
      * True when the user already holds a paid grant (subscription cycle or pack).
      * `excludeReferenceId` ignores the grant being written right now, so a
      * webhook retry computes the same first-purchase bonus as the original try
@@ -569,7 +663,7 @@ export const createCreditService = (deps: CreditServiceDeps = { getDb }) => {
 
     /**
      * Daily free-trial claim. Eligible only for accounts whose signup grant is
-     * the current SIGNUP_CREDIT_AMOUNT (older accounts got the larger one-time
+     * TRIAL_ELIGIBLE_SIGNUP_AMOUNT (older accounts got the larger one-time
      * grant), on days 0..TRIAL_CLAIM_DAYS-1 counted from that grant. One claim
      * per day, enforced by the (user_id, reason, reference_id) unique index.
      */
@@ -590,7 +684,7 @@ export const createCreditService = (deps: CreditServiceDeps = { getDb }) => {
         )
         .limit(1)
       const grant = signup[0]
-      if (!grant || grant.initialAmount !== SIGNUP_CREDIT_AMOUNT || !grant.createdAt) {
+      if (!grant || grant.initialAmount !== TRIAL_ELIGIBLE_SIGNUP_AMOUNT || !grant.createdAt) {
         return { eligible: false, claimableNow: false, dayIndex: null, daysRemaining: 0 }
       }
       const createdAt =

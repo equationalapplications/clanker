@@ -19,10 +19,14 @@ Power and subscriptions are shared across platforms. Web uses Stripe for payment
 | Power pack                       | 10 000                 | 12 months from purchase      |
 
 **First-purchase bonus:** a user's first paid grant (pack, or the first subscription cycle) is
-doubled (`FIRST_PURCHASE_MULTIPLIER`). Webhooks check `creditService.hasPaidGrant(userId,
-referenceId)`, excluding the grant being written so a retried webhook computes the same amount.
-RevenueCat refunds claw back the Power actually granted (bonus included); Stripe pack refunds
-deduct the base pack Power.
+doubled (`FIRST_PURCHASE_MULTIPLIER`). Webhooks call `creditService.grantPaidCredits`, which
+decides the bonus and inserts the grant in one transaction under a lock on the user's
+`subscriptions` row, so concurrent first purchases can't both be doubled. A retry returns the
+stored amount; lookup errors throw so the provider retries. Refunds on both providers claw back
+the Power actually granted (bonus included), pro-rata for partial refunds. Stripe pack charges
+from Checkout carry no invoice, so the refund handler finds the Checkout Session by payment
+intent (new sessions also set `payment_intent_data.metadata.price_id`). A refunded Stripe
+subscription cycle is cancelled and its cycle Power clawed back.
 
 **Free trial:** accounts created after migration `0033` get 2 500 Power at signup plus a 250-Power
 claim per day on days 0–9 (`powerOffers` callable with `{ claimDaily: true }`; rows use reason

@@ -347,7 +347,10 @@ test('handleInvoicePaymentSucceeded renews subscription credits only on subscrip
 
   const mockStripe = {
     subscriptions: {
-      retrieve: async (_id: string) => ({ current_period_end: 1710000000 }),
+      retrieve: async (_id: string) => ({
+        current_period_end: 1710000000,
+        items: { data: [{ price: { id: 'price_monthly_20' } }] },
+      }),
     },
   } as unknown as Stripe
 
@@ -1976,9 +1979,17 @@ function pricingDeps(hasPaidGrant: boolean | undefined) {
     ...(hasPaidGrant === undefined
       ? {}
       : {
-          hasPaidGrant: async (_u: string, exclude?: string) => {
-            hasPaidCalls.push(exclude)
-            return hasPaidGrant
+          // Mirrors creditService.grantPaidCredits: first paid grant is doubled.
+          grantPaidCredits: async (p: {
+            baseAmount: number
+            kind: 'subscription' | 'one_time'
+            referenceId: string
+          }) => {
+            hasPaidCalls.push(p.referenceId)
+            const amount = hasPaidGrant ? p.baseAmount : p.baseAmount * 2
+            if (p.kind === 'subscription') renewed.push({ amount, referenceId: p.referenceId })
+            else added.push({ amount, referenceId: p.referenceId })
+            return { granted: true, amount }
           },
         }),
   }
@@ -1992,7 +2003,7 @@ test('starter pack checkout grants 4,000 Power, doubled on a first purchase', as
   const { deps, added, hasPaidCalls } = pricingDeps(false)
   await handleCheckoutCompleted(stripe, session, PRICING_PRICE_IDS, deps as never)
   assert.deepEqual(added, [{ amount: 8000, referenceId: 'cs_pricing' }])
-  // The grant being written is excluded so webhook retries compute the same amount.
+  // The bonus is decided inside creditService.grantPaidCredits for this referenceId.
   assert.deepEqual(hasPaidCalls, ['cs_pricing'])
 })
 
@@ -2034,4 +2045,117 @@ test('Pro checkout grants 40,000 Power on a repeat purchase', async () => {
   const { deps, renewed } = pricingDeps(true)
   await handleCheckoutCompleted(stripe, session, PRICING_PRICE_IDS, deps as never)
   assert.equal(renewed[0]?.amount, 40000)
+})
+
+// ── Refunds claw back the Power actually granted (incl. first-purchase bonus) ──
+
+function refundDeps(grantAmount: number | null) {
+  const adjusts: Array<{ delta: number; referenceId?: string }> = []
+  const grantLookups: string[] = []
+  const deps = {
+    findUserByEmail: async (email: string) => ({ id: 'user-1', email }),
+    findUserByFirebaseUid: async () => null,
+    findUserByStripeCustomerId: async () => null,
+    upsertSubscription: async () => {},
+    renewSubscriptionCredits: async () => false,
+    addCredits: async () => {},
+    adjustCredits: async (_u: string, delta: number, _r: string, referenceId?: string) => {
+      adjusts.push({ delta, referenceId })
+    },
+    getLastProcessedChargeRefundTotal: async () => 0,
+    getGrantAmount: async (_u: string, referenceId: string) => {
+      grantLookups.push(referenceId)
+      return grantAmount
+    },
+  }
+  return { deps, adjusts, grantLookups }
+}
+
+const REFUND_PRICE_IDS = {
+  monthly20: 'price_monthly_20',
+  monthly50: 'price_monthly_50',
+  creditPack: 'price_credit_pack',
+}
+
+test('handleChargeRefunded classifies an invoice-less Checkout pack charge and claws back the doubled grant', async () => {
+  const charge = {
+    id: 'ch_pack',
+    amount: 999,
+    amount_refunded: 999,
+    billing_details: { email: 'user@example.com' },
+    payment_intent: 'pi_pack',
+    metadata: {},
+  } as unknown as Stripe.Charge
+  const stripe = {
+    checkout: {
+      sessions: {
+        list: async (p: { payment_intent: string }) => ({
+          data: p.payment_intent === 'pi_pack' ? [{ id: 'cs_pack' }] : [],
+        }),
+        listLineItems: async () => ({
+          data: [{ price: { id: 'price_credit_pack' }, quantity: 1 }],
+        }),
+      },
+    },
+  } as unknown as Stripe
+  const { deps, adjusts, grantLookups } = refundDeps(20000)
+  await handleChargeRefunded(stripe, charge, REFUND_PRICE_IDS, deps as never)
+  assert.deepEqual(grantLookups, ['cs_pack'])
+  assert.deepEqual(adjusts, [{ delta: -20000, referenceId: 'ch_pack_999' }])
+})
+
+test('handleChargeRefunded claws back a refunded subscription cycle pro-rata to the granted Power', async () => {
+  const charge = {
+    id: 'ch_sub',
+    amount: 2000,
+    amount_refunded: 1000,
+    billing_details: { email: 'user@example.com' },
+    invoice: 'in_sub',
+  } as unknown as Stripe.Charge
+  const stripe = {
+    invoices: {
+      retrieve: async () => ({
+        id: 'in_sub',
+        parent: { subscription_details: { subscription: 'sub_1' } },
+        lines: { data: [{ period: { end: 1800000000 } }] },
+      }),
+    },
+  } as unknown as Stripe
+  const { deps, adjusts, grantLookups } = refundDeps(80000)
+  await handleChargeRefunded(stripe, charge, REFUND_PRICE_IDS, deps as never)
+  assert.deepEqual(grantLookups, ['sub_sub_1_1800000000'])
+  assert.deepEqual(adjusts, [{ delta: -40000, referenceId: 'ch_sub_1000' }])
+})
+
+test('handleInvoicePaymentSucceeded skips the cycle grant for an unrecognised subscription price', async () => {
+  const renewed: unknown[] = []
+  const invoice = {
+    id: 'in_cycle',
+    billing_reason: 'subscription_cycle',
+    customer_email: 'user@example.com',
+    parent: { subscription_details: { subscription: 'sub_x' } },
+    lines: { data: [] },
+  } as unknown as Stripe.Invoice
+  const stripe = {
+    subscriptions: {
+      retrieve: async () => ({
+        current_period_end: 1800000000,
+        items: { data: [{ price: { id: 'price_unknown' } }] },
+      }),
+    },
+  } as unknown as Stripe
+  await handleInvoicePaymentSucceeded(stripe, invoice, REFUND_PRICE_IDS, {
+    findUserByEmail: async (email: string) => ({ id: 'user-1', email }),
+    findUserByFirebaseUid: async () => null,
+    findUserByStripeCustomerId: async () => null,
+    upsertSubscription: async () => {},
+    renewSubscriptionCredits: async (...args: unknown[]) => {
+      renewed.push(args)
+      return true
+    },
+    addCredits: async () => {},
+    adjustCredits: async () => {},
+    sendPurchaseEvent: async () => {},
+  } as never)
+  assert.deepEqual(renewed, [])
 })

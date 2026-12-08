@@ -204,6 +204,11 @@ const handler = async (
     cancel_url: appendAttemptId(STRIPE_CANCEL_URL, attemptId),
     metadata,
     client_reference_id: request.auth.uid,
+    // Payment-mode charges carry no invoice; this lets charge.refunded classify
+    // a pack refund even without looking up the Checkout Session.
+    ...(mode === 'payment'
+      ? { payment_intent_data: { metadata: { ...metadata, price_id: priceId, quantity: '1' } } }
+      : {}),
   })
 
   if (!session.url) {

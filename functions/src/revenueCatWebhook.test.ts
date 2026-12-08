@@ -1278,7 +1278,16 @@ function rcPricingDeps(opts: { hasPaidGrant?: boolean; grantAmount?: number | nu
     },
     sendPurchaseEvent: async () => undefined,
     sendRefundEvent: async () => undefined,
-    hasPaidGrant: async () => opts.hasPaidGrant ?? false,
+    grantPaidCredits: async (p: {
+      baseAmount: number
+      kind: 'subscription' | 'one_time'
+      referenceId: string
+    }) => {
+      const amount = opts.hasPaidGrant ? p.baseAmount : p.baseAmount * 2
+      if (p.kind === 'subscription') renewed.push({ amount, referenceId: p.referenceId })
+      else added.push({ amount, referenceId: p.referenceId })
+      return { granted: true, amount }
+    },
     getGrantAmount: async () => opts.grantAmount ?? null,
   }
   return { deps, added, renewed, upserts, adjusts }

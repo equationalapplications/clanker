@@ -21,6 +21,10 @@ export const FIRST_PURCHASE_MULTIPLIER = 2
 // Free trial: a smaller signup grant plus a daily claim for the first days.
 // Worst case stays at 5,000 free Power per user (2,500 + 10 × 250).
 export const SIGNUP_CREDIT_AMOUNT = 2500
+// Signup grant size that marks an account as trial-eligible. Kept separate from
+// SIGNUP_CREDIT_AMOUNT so changing the signup grant later can't silently flip
+// trial eligibility for every existing account.
+export const TRIAL_ELIGIBLE_SIGNUP_AMOUNT = 2500
 export const TRIAL_DAILY_CLAIM_AMOUNT = 250
 export const TRIAL_CLAIM_DAYS = 10
 

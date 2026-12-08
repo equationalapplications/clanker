@@ -10,7 +10,6 @@ import { CLOUD_SQL_SECRETS } from './cloudSqlSecrets.js'
 import {
   CREDIT_PACK_AMOUNT,
   CREDIT_PACK_EXPIRY_MS,
-  FIRST_PURCHASE_MULTIPLIER,
   STARTER_PACK_AMOUNT,
   SUBSCRIPTION_CREDITS_BY_TIER,
   type SubscriptionTier,
@@ -117,8 +116,18 @@ interface RevenueCatDeps {
     store?: string
     periodType?: string
   }) => Promise<void>
-  /** True when the user already has a paid grant other than `excludeReferenceId`. */
-  hasPaidGrant?: (userId: string, excludeReferenceId?: string) => Promise<boolean>
+  /**
+   * Grants a paid purchase, doubling the user's first paid grant atomically
+   * (see creditService.grantPaidCredits). When absent (unit tests), the base
+   * amount is granted through addCredits/renewSubscriptionCredits.
+   */
+  grantPaidCredits?: (params: {
+    userId: string
+    baseAmount: number
+    expiresAt: Date
+    kind: 'subscription' | 'one_time'
+    referenceId: string
+  }) => Promise<{ granted: boolean; amount: number }>
   /** Power actually granted under `referenceId`, for exact refund clawbacks. */
   getGrantAmount?: (userId: string, referenceId: string) => Promise<number | null>
 }
@@ -204,8 +213,14 @@ const defaultDeps: RevenueCatDeps = {
   async sendRefundEvent(params) {
     await sendGa4RefundEvent(params)
   },
-  async hasPaidGrant(userId: string, excludeReferenceId?: string) {
-    return creditService.hasPaidGrant(userId, excludeReferenceId)
+  async grantPaidCredits(params: {
+    userId: string
+    baseAmount: number
+    expiresAt: Date
+    kind: 'subscription' | 'one_time'
+    referenceId: string
+  }) {
+    return creditService.grantPaidCredits(params)
   },
   async getGrantAmount(userId: string, referenceId: string) {
     return creditService.getGrantAmount(userId, referenceId)
@@ -220,25 +235,25 @@ function getRevenueCatPackPower(productId: string): number {
   return REVENUECAT_PACK_POWER[normalizeRevenueCatProductId(productId)] ?? 0
 }
 
-/** Doubles the first paid grant. Never throws: falls back to the base amount. */
-async function withFirstPurchaseBonus(
+/** Grants a paid purchase with the first-purchase bonus applied atomically. */
+async function grantPaid(
   deps: RevenueCatDeps,
-  userId: string,
-  baseAmount: number,
-  referenceId: string,
-): Promise<number> {
-  if (!deps.hasPaidGrant) return baseAmount
-  try {
-    const hasPrior = await deps.hasPaidGrant(userId, referenceId)
-    return hasPrior ? baseAmount : baseAmount * FIRST_PURCHASE_MULTIPLIER
-  } catch (err) {
-    logger.error('RevenueCat: first-purchase bonus lookup failed; granting base amount', {
-      err,
-      userId,
-      referenceId,
-    })
-    return baseAmount
+  params: {
+    userId: string
+    baseAmount: number
+    expiresAt: Date
+    kind: 'subscription' | 'one_time'
+    referenceId: string
+  },
+): Promise<{ granted: boolean; amount: number }> {
+  if (deps.grantPaidCredits) return deps.grantPaidCredits(params)
+  const { userId, baseAmount, expiresAt, kind, referenceId } = params
+  if (kind === 'subscription') {
+    const granted = await deps.renewSubscriptionCredits(userId, baseAmount, expiresAt, referenceId)
+    return { granted, amount: baseAmount }
   }
+  await deps.addCredits(userId, baseAmount, expiresAt, 'one_time', referenceId)
+  return { granted: true, amount: baseAmount }
 }
 
 /** Power to claw back on refund: what was actually granted, else the base amount. */
@@ -679,13 +694,13 @@ export const revenueCatWebhookHandler = async (
             // Use a per-cycle key: original_transaction_id alone would block all future renewals
             // since it is stable for the lifetime of the subscription.
             const referenceId = `${original_transaction_id}_${expiration_at_ms}`
-            const amount = await withFirstPurchaseBonus(
-              deps,
-              cloudUser.id,
-              SUBSCRIPTION_CREDITS_BY_TIER[tier],
+            await grantPaid(deps, {
+              userId: cloudUser.id,
+              baseAmount: SUBSCRIPTION_CREDITS_BY_TIER[tier],
+              expiresAt: renewalAt,
+              kind: 'subscription',
               referenceId,
-            )
-            await deps.renewSubscriptionCredits(cloudUser.id, amount, renewalAt, referenceId)
+            })
           }
 
           logger.info('RevenueCat: subscription upserted + credits renewed', {
@@ -708,19 +723,13 @@ export const revenueCatWebhookHandler = async (
             return
           }
           const expiresAt = new Date(Date.now() + CREDIT_PACK_EXPIRY_MS)
-          const credits = await withFirstPurchaseBonus(
-            deps,
-            cloudUser.id,
-            getRevenueCatPackPower(product_id),
-            original_transaction_id,
-          )
-          await deps.addCredits(
-            cloudUser.id,
-            credits,
+          const { amount: credits } = await grantPaid(deps, {
+            userId: cloudUser.id,
+            baseAmount: getRevenueCatPackPower(product_id),
             expiresAt,
-            'one_time',
-            original_transaction_id,
-          )
+            kind: 'one_time',
+            referenceId: original_transaction_id,
+          })
           logger.info('RevenueCat: credits added', { app_user_id, credits })
           await emitRevenueCatPurchase(deps, rcEvent, 'Credit Pack')
         }
@@ -787,19 +796,13 @@ export const revenueCatWebhookHandler = async (
             return
           }
           const expiresAt = new Date(Date.now() + CREDIT_PACK_EXPIRY_MS)
-          const credits = await withFirstPurchaseBonus(
-            deps,
-            cloudUser.id,
-            getRevenueCatPackPower(product_id),
-            original_transaction_id,
-          )
-          await deps.addCredits(
-            cloudUser.id,
-            credits,
+          const { amount: credits } = await grantPaid(deps, {
+            userId: cloudUser.id,
+            baseAmount: getRevenueCatPackPower(product_id),
             expiresAt,
-            'one_time',
-            original_transaction_id,
-          )
+            kind: 'one_time',
+            referenceId: original_transaction_id,
+          })
           logger.info('RevenueCat: non-renewing credits added', { app_user_id, credits })
           await emitRevenueCatPurchase(deps, rcEvent, 'Credit Pack')
         }
