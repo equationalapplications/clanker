@@ -88,7 +88,7 @@ export default function Profile() {
             <Text variant="titleMedium">Power: {totalPower}</Text>
             <Text variant="bodySmall" style={styles.subscriptionText}>
               {isPremium
-                ? 'Subscribed plan: 30,000 Power per month. Power expires at the end of each billing cycle.'
+                ? 'Subscribed plan: Power refills every month. Power expires at the end of each billing cycle.'
                 : 'You are using free signup Power. Purchase more Power anytime.'}
             </Text>
           </View>

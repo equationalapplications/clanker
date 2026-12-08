@@ -153,6 +153,7 @@ const generateImageFn = httpsCallable(functionsInstance, 'generateImage')
 const summarizeTextFn = httpsCallable(functionsInstance, 'summarizeText')
 
 const purchasePackageStripe = httpsCallable(functionsInstance, 'purchasePackageStripe')
+const powerOffersFn = httpsCallable(functionsInstance, 'powerOffers')
 
 const adminListUsersFn = httpsCallable(functionsInstance, 'adminListUsers')
 const adminSetUserCreditsFn = httpsCallable(functionsInstance, 'adminSetUserCredits')
@@ -211,6 +212,7 @@ export {
   generateImageFn,
   summarizeTextFn,
   purchasePackageStripe,
+  powerOffersFn,
   adminListUsersFn,
   adminSetUserCreditsFn,
   adminSetUserSubscriptionFn,

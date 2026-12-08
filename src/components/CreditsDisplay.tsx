@@ -7,18 +7,27 @@ import { makePackagePurchase } from '~/utilities/makePackagePurchase'
 import { useBootstrapRefresh } from '~/hooks/useBootstrapRefresh'
 import { useAuthSubscription } from '~/hooks/useAuthSnapshot'
 import type { WebCheckoutLocks } from '~/hooks/useWebCheckoutSync'
+import PowerOfferList from '~/components/PowerOfferList'
+import { getPowerOffers, type OfferProductType } from '~/config/powerOfferCatalog'
 
 interface CreditsDisplayProps {
   webCheckoutLocks?: WebCheckoutLocks
   expiredMessage?: string | null
   onDismissExpiredMessage?: () => void
+  firstPurchaseMultiplier?: number | null
+  /** Current subscribers see packs only. */
+  isPremium?: boolean
 }
 
 export default function CreditsDisplay({
   webCheckoutLocks,
   expiredMessage,
   onDismissExpiredMessage,
+  firstPurchaseMultiplier,
+  isPremium = false,
 }: CreditsDisplayProps) {
+  const offers = getPowerOffers({ isPremium })
+  const [purchasingProduct, setPurchasingProduct] = React.useState<OfferProductType | null>(null)
   const { data: credits, isLoading, error, refetch } = useUserCredits()
   const totalPower = credits?.totalCredits ?? 0
   const refreshBootstrap = useBootstrapRefresh()
@@ -73,6 +82,7 @@ export default function CreditsDisplay({
   const resetPurchaseState = () => {
     webPurchaseStartRef.current = null
     setIsPurchasing(null)
+    setPurchasingProduct(null)
   }
 
   if (isLoading) {
@@ -92,13 +102,14 @@ export default function CreditsDisplay({
     )
   }
 
-  const handleBuyCredits = async () => {
+  const handleBuyCredits = async (productType: 'payg' | 'starter' = 'payg') => {
     if (!tryStartPurchase('payg')) {
       return
     }
+    setPurchasingProduct(productType)
 
     try {
-      const purchaseResult = await makePackagePurchase('payg')
+      const purchaseResult = await makePackagePurchase(productType)
       if (Platform.OS !== 'web' && purchaseResult != null) {
         refreshBootstrap('purchase')
       }
@@ -115,10 +126,11 @@ export default function CreditsDisplay({
     }
   }
 
-  const handleSubscribe = async () => {
+  const handleSubscribe = async (productType: 'monthly_10' | 'monthly_20' = 'monthly_20') => {
     if (!tryStartPurchase('subscribe')) {
       return
     }
+    setPurchasingProduct(productType)
 
     const currentProvider = Platform.OS === 'web' ? 'stripe' : 'revenuecat'
     const hasActiveOtherProviderSub =
@@ -139,7 +151,7 @@ export default function CreditsDisplay({
     }
 
     try {
-      const purchaseResult = await makePackagePurchase('monthly_20')
+      const purchaseResult = await makePackagePurchase(productType)
       if (Platform.OS !== 'web' && purchaseResult != null) {
         refreshBootstrap('purchase')
       }
@@ -192,25 +204,19 @@ export default function CreditsDisplay({
           </View>
 
           <View style={styles.actionsContainer}>
-            <Button
-              mode="contained"
-              onPress={handleSubscribe}
-              style={styles.actionButton}
-              disabled={isSubscribeLocked}
-              loading={isPurchasing === 'subscribe'}
-            >
-              30,000 Power / month · $20
-            </Button>
-
-            <Button
-              mode="outlined"
-              onPress={handleBuyCredits}
-              style={styles.actionButton}
-              disabled={isPaygLocked}
-              loading={isPurchasing === 'payg'}
-            >
-              Buy 10,000 Power - $10
-            </Button>
+            <PowerOfferList
+              offers={offers}
+              onPurchase={(productType) => {
+                if (productType === 'payg' || productType === 'starter') {
+                  void handleBuyCredits(productType)
+                } else {
+                  void handleSubscribe(productType)
+                }
+              }}
+              loadingProduct={purchasingProduct}
+              isDisabled={(offer) => (offer.kind === 'pack' ? isPaygLocked : isSubscribeLocked)}
+              firstPurchaseMultiplier={firstPurchaseMultiplier}
+            />
           </View>
 
           <Button

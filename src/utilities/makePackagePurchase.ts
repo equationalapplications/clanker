@@ -1,8 +1,10 @@
 import { Linking, Platform } from 'react-native'
 import { randomUUID } from 'expo-crypto'
 import {
+  stripeMonthly10PriceId,
   stripeMonthly20PriceId,
   stripeCreditPackPriceId,
+  stripeStarterPackPriceId,
   REVENUECAT_PRODUCTS,
 } from '../config/constants'
 import { getCurrentUser, purchasePackageStripe } from '../config/firebaseConfig'
@@ -15,31 +17,42 @@ import {
   upsertCheckoutAttempt,
 } from './checkoutStateStore'
 
-export type ProductType = 'monthly_20' | 'monthly_50' | 'payg'
+export type ProductType = 'monthly_10' | 'monthly_20' | 'monthly_50' | 'payg' | 'starter'
 
 type ActiveProductType = Exclude<ProductType, 'monthly_50'>
 
 const STRIPE_PRICE_MAP: Record<ActiveProductType, string> = {
+  monthly_10: stripeMonthly10PriceId,
   monthly_20: stripeMonthly20PriceId,
   payg: stripeCreditPackPriceId,
+  starter: stripeStarterPackPriceId,
 }
 
 const REVENUECAT_PRODUCT_MAP: Record<ActiveProductType, string> = {
+  monthly_10: REVENUECAT_PRODUCTS.MONTHLY_10,
   monthly_20: REVENUECAT_PRODUCTS.MONTHLY_20,
   payg: REVENUECAT_PRODUCTS.CREDIT_PACK,
+  starter: REVENUECAT_PRODUCTS.STARTER_PACK,
 }
 
 /** List price in USD, used as the GA4 `value` for checkout funnel events. */
+// Web (Stripe) and store list prices differ slightly; analytics `value` uses the
+// price for the platform the purchase runs on. Store prices are USD list prices.
+const isWebPlatform = Platform.OS === 'web'
 const PRODUCT_PRICE_USD: Record<ActiveProductType, number> = {
-  monthly_20: 20,
-  payg: 10,
+  monthly_10: 9.99,
+  monthly_20: isWebPlatform ? 20 : 19.99,
+  payg: isWebPlatform ? 10 : 9.99,
+  starter: 4.99,
 }
 
 // Stripe web purchases report item_id 'credit_pack' for packs and the tier for
 // subscriptions (functions/src/services/ga4MeasurementService.ts).
 const WEB_ANALYTICS_ITEM_ID: Record<ActiveProductType, string> = {
+  monthly_10: 'monthly_10',
   monthly_20: 'monthly_20',
   payg: 'credit_pack',
+  starter: 'credit_pack',
 }
 
 /**

@@ -246,7 +246,7 @@ export function ChatViewContent({
   const handleSend = useCallback(
     async (text: string) => {
       if (!creditsLoading && credits <= 0) {
-        router.push('/subscribe')
+        router.push({ pathname: '/subscribe', params: { character: characterName } })
         return
       }
 
@@ -263,18 +263,18 @@ export function ChatViewContent({
       }
       await sendMessage(outgoingMessage)
     },
-    [sendMessage, credits, creditsLoading, chatUser],
+    [sendMessage, credits, creditsLoading, chatUser, characterName],
   )
 
   const handleSendPhoto = useCallback(
     async (photo: PendingChatPhoto, caption: string) => {
       if (!creditsLoading && credits <= 0) {
-        router.push('/subscribe')
+        router.push({ pathname: '/subscribe', params: { character: characterName } })
         return false
       }
       return await sendPhoto(photo, caption)
     },
-    [sendPhoto, credits, creditsLoading],
+    [sendPhoto, credits, creditsLoading, characterName],
   )
 
   const renderAvatar = useCallback(
