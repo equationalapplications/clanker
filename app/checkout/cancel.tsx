@@ -70,6 +70,12 @@ export default function CheckoutCancel() {
     router.back()
   }, [completeCancelAttempt, router])
 
+  // Record the cancel as soon as the page mounts, so leaving within the
+  // redirect delay still logs it. completeCancelAttempt runs once per mount.
+  useEffect(() => {
+    void completeCancelAttempt()
+  }, [completeCancelAttempt])
+
   useEffect(() => {
     const timer = setTimeout(() => {
       void navigateBackToApp()

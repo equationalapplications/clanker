@@ -369,7 +369,7 @@ describe('makePackagePurchase', () => {
             platform: 'web',
             currency: 'USD',
             value: 10,
-            items: [{ item_id: 'payg', item_name: 'payg', price: 10, quantity: 1 }],
+            items: [{ item_id: 'credit_pack', item_name: 'payg', price: 10, quantity: 1 }],
             attempt_id: 'attempt-web-uuid',
           }),
         )
@@ -398,6 +398,8 @@ describe('makePackagePurchase', () => {
         'begin_checkout',
         'checkout_cancelled',
       ])
+      // Same item_id RevenueCat reports on the server-side purchase event.
+      expect(mockLogEvent.mock.calls[0][1].items[0].item_id).toBe('credit_100')
       expect(mockLogEvent).toHaveBeenLastCalledWith(
         'checkout_cancelled',
         expect.objectContaining({ product_type: 'payg', platform: 'ios' }),

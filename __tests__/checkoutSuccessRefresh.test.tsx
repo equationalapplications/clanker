@@ -313,6 +313,27 @@ describe('Checkout success refresh behavior', () => {
     })
   })
 
+  it('logs checkout_cancelled even if the user leaves before the redirect delay', async () => {
+    mockUseLocalSearchParams.mockReturnValue({ attemptId: 'attempt-1' })
+    mockReadCheckoutAttempts.mockReturnValue({ 'attempt-1': baseAttempt })
+
+    const CheckoutCancel = require('../app/checkout/cancel').default
+
+    let renderer: ReturnType<typeof create> | undefined
+    await act(async () => {
+      renderer = create(<CheckoutCancel />)
+    })
+    await act(async () => {
+      renderer!.unmount()
+    })
+
+    expect(mockLogEvent).toHaveBeenCalledTimes(1)
+    expect(mockLogEvent).toHaveBeenCalledWith(
+      'checkout_cancelled',
+      expect.objectContaining({ attempt_id: 'attempt-1' }),
+    )
+  })
+
   it('does not log checkout_cancelled when the attempt already succeeded', async () => {
     mockUseLocalSearchParams.mockReturnValue({ attemptId: 'attempt-1' })
     mockReadCheckoutAttempts.mockReturnValue({

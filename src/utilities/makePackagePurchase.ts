@@ -46,6 +46,27 @@ const PRODUCT_PRICE_USD: Record<ActiveProductType, number> = {
   starter: 4.99,
 }
 
+// Stripe web purchases report item_id 'credit_pack' for packs and the tier for
+// subscriptions (functions/src/services/ga4MeasurementService.ts).
+const WEB_ANALYTICS_ITEM_ID: Record<ActiveProductType, string> = {
+  monthly_10: 'monthly_10',
+  monthly_20: 'monthly_20',
+  payg: 'credit_pack',
+  starter: 'credit_pack',
+}
+
+/**
+ * item_id matching the server-side GA4 `purchase` event for the same product,
+ * so checkout and purchase join per item. Native purchases are reported by
+ * RevenueCat under the store product id (without an Android base-plan suffix).
+ */
+function analyticsItemId(productType: ActiveProductType): string {
+  if (Platform.OS === 'web') return WEB_ANALYTICS_ITEM_ID[productType]
+  const storeId = REVENUECAT_PRODUCT_MAP[productType]
+  const sep = storeId.indexOf(':')
+  return sep === -1 ? storeId : storeId.slice(0, sep)
+}
+
 /** GA4-style params shared by the checkout funnel events. */
 function checkoutEventParams(productType: ActiveProductType, attemptId?: string) {
   return {
@@ -55,7 +76,7 @@ function checkoutEventParams(productType: ActiveProductType, attemptId?: string)
     value: PRODUCT_PRICE_USD[productType],
     items: [
       {
-        item_id: productType,
+        item_id: analyticsItemId(productType),
         item_name: productType,
         price: PRODUCT_PRICE_USD[productType],
         quantity: 1,
