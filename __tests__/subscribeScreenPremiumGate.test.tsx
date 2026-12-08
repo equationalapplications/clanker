@@ -61,6 +61,7 @@ jest.mock('expo-router', () => ({
 
 jest.mock('~/hooks/usePowerOffers', () => ({
   usePowerOffers: () => ({
+    refresh: jest.fn(async () => {}),
     trial: null,
     firstPurchaseBonus: null,
     isClaiming: false,

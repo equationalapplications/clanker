@@ -1,6 +1,7 @@
 import React from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Button, Chip, Text } from 'react-native-paper'
+import { PRICING_COPY } from '~/config/pricingCopy'
 import {
   offerButtonLabel,
   type OfferProductType,
@@ -26,7 +27,12 @@ export default function PowerOfferList({
   return (
     <View style={styles.list}>
       {firstPurchaseMultiplier && firstPurchaseMultiplier > 1 ? (
-        <Chip icon="gift" style={styles.bonus} testID="first-purchase-bonus">
+        <Chip
+          icon="gift"
+          style={styles.bonus}
+          testID="first-purchase-bonus"
+          accessibilityLabel={`First purchase bonus: ${firstPurchaseMultiplier} times Power`}
+        >
           {`${firstPurchaseMultiplier}× Power on your first purchase`}
         </Chip>
       ) : null}
@@ -43,12 +49,13 @@ export default function PowerOfferList({
             onPress={() => onPurchase(offer.productType)}
             disabled={isDisabled(offer)}
             loading={loadingProduct === offer.productType}
+            accessibilityHint={[offer.highlight, offer.value].filter(Boolean).join('. ')}
           >
             {offerButtonLabel(offer)}
           </Button>
           <Text variant="bodySmall" style={styles.value}>
             {offer.kind === 'pack'
-              ? `${offer.value}. Lasts 12 months.`
+              ? `${offer.value}. Lasts ${PRICING_COPY.packValidity}.`
               : `${offer.value}, every month.`}
           </Text>
         </View>

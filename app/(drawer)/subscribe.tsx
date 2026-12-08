@@ -17,13 +17,17 @@ import { usePowerOffers } from '~/hooks/usePowerOffers'
 import PowerOfferList from '~/components/PowerOfferList'
 import DailyPowerClaim from '~/components/DailyPowerClaim'
 import { getPowerOffers, type OfferProductType } from '~/config/powerOfferCatalog'
+import { PRICING_COPY } from '~/config/pricingCopy'
 
 export default function SubscribeScreen() {
   const router = useRouter()
   const navigation = useNavigation()
   const refreshBootstrap = useBootstrapRefresh()
+  // Lets the web checkout callback (declared before usePowerOffers) refresh offers.
+  const refreshOffersRef = React.useRef<() => Promise<void>>(async () => {})
   const handleWebCheckoutSucceeded = React.useCallback(() => {
     refreshBootstrap('purchase')
+    void refreshOffersRef.current()
   }, [refreshBootstrap])
   const {
     locks: webCheckoutLocks,
@@ -48,7 +52,16 @@ export default function SubscribeScreen() {
   const characterName = (Array.isArray(params.character) ? params.character[0] : params.character)
     ?.trim()
     .slice(0, 40)
-  const { trial, firstPurchaseBonus, isClaiming, claimDaily } = usePowerOffers()
+  const {
+    trial,
+    firstPurchaseBonus,
+    isClaiming,
+    claimDaily,
+    refresh: refreshOffers,
+  } = usePowerOffers({ enabled: PRICING_COPY.showTrialAndBonus && !isPremium })
+  React.useEffect(() => {
+    refreshOffersRef.current = refreshOffers
+  }, [refreshOffers])
   const offers = getPowerOffers({ isPremium })
   const [inFlightAction, setInFlightAction] = useState<OfferProductType | 'restore' | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -56,7 +69,7 @@ export default function SubscribeScreen() {
   const handleClaimDaily = async () => {
     try {
       const amount = await claimDaily()
-      if (amount > 0) refreshBootstrap('purchase')
+      if (amount > 0) refreshBootstrap('manual')
     } catch (e) {
       console.error('Daily Power claim failed:', e)
       setErrorMessage('Could not claim free Power. Please try again.')
@@ -79,6 +92,7 @@ export default function SubscribeScreen() {
     try {
       await makePackagePurchase(productType)
       refreshBootstrap('purchase')
+      void refreshOffers()
     } catch (e) {
       console.error('Purchase failed:', e)
       setErrorMessage('Purchase failed. Please try again.')
@@ -138,7 +152,9 @@ export default function SubscribeScreen() {
           </Card.Content>
         </Card>
 
-        <DailyPowerClaim trial={trial} isClaiming={isClaiming} onClaim={handleClaimDaily} />
+        {!isPremium && (
+          <DailyPowerClaim trial={trial} isClaiming={isClaiming} onClaim={handleClaimDaily} />
+        )}
 
         {Platform.OS === 'web' ? (
           <CreditsDisplay
@@ -256,13 +272,13 @@ export default function SubscribeScreen() {
               Plan Comparison
             </Text>
             <View style={styles.featuresList}>
-              <Text variant="bodyMedium">
-                • Free — 2,500 Power to start, plus free daily Power for your first 10 days
-              </Text>
+              <Text variant="bodyMedium">{`• ${PRICING_COPY.freeLine}`}</Text>
               {offers.map((offer) => (
                 <Text variant="bodyMedium" key={offer.productType}>
                   {`• ${offer.name} — ${offer.power.toLocaleString()} Power for ${offer.price}${
-                    offer.kind === 'subscription' ? ', refills monthly' : ', lasts 12 months'
+                    offer.kind === 'subscription'
+                      ? ', refills monthly'
+                      : `, lasts ${PRICING_COPY.packValidity}`
                   }`}
                 </Text>
               ))}

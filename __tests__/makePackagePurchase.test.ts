@@ -383,7 +383,7 @@ describe('makePackagePurchase', () => {
 
       expect(mockLogEvent).toHaveBeenCalledWith(
         'begin_checkout',
-        expect.objectContaining({ product_type: 'monthly_20', platform: 'android', value: 20 }),
+        expect.objectContaining({ product_type: 'monthly_20', platform: 'android', value: 19.99 }),
       )
       expect(mockLogEvent).not.toHaveBeenCalledWith('checkout_cancelled', expect.anything())
     })

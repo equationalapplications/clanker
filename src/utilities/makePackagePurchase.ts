@@ -36,10 +36,13 @@ const REVENUECAT_PRODUCT_MAP: Record<ActiveProductType, string> = {
 }
 
 /** List price in USD, used as the GA4 `value` for checkout funnel events. */
+// Web (Stripe) and store list prices differ slightly; analytics `value` uses the
+// price for the platform the purchase runs on. Store prices are USD list prices.
+const isWebPlatform = Platform.OS === 'web'
 const PRODUCT_PRICE_USD: Record<ActiveProductType, number> = {
   monthly_10: 9.99,
-  monthly_20: 20,
-  payg: 10,
+  monthly_20: isWebPlatform ? 20 : 19.99,
+  payg: isWebPlatform ? 10 : 9.99,
   starter: 4.99,
 }
 

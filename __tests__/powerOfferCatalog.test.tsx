@@ -1,6 +1,12 @@
 import React from 'react'
 import { act, create } from 'react-test-renderer'
-import { describeValue, getPowerOffers, offerButtonLabel } from '~/config/powerOfferCatalog'
+import {
+  describeValue,
+  getPowerOffers,
+  hasWebPriceId,
+  offerButtonLabel,
+} from '~/config/powerOfferCatalog'
+import { getPricingCopy } from '~/config/pricingCopy'
 import DailyPowerClaim from '~/components/DailyPowerClaim'
 
 jest.mock('react-native-paper', () => {
@@ -49,6 +55,42 @@ describe('power offer catalog', () => {
     )!
     expect(offerButtonLabel(pro)).toMatch(/^Pro · 40,000 Power \/ month · \$/)
     expect(pro.highlight).toBe('Best value')
+  })
+
+  test('keeps the current Pro amount until new offers are enabled', () => {
+    const pro = getPowerOffers({ isPremium: false, newOffersEnabled: false }).find(
+      (o) => o.productType === 'monthly_20',
+    )!
+    expect(pro.power).toBe(30000)
+  })
+
+  test('treats placeholder Stripe price IDs as unset', () => {
+    const ids = {
+      starter: 'price_TODO_starter_pack',
+      payg: 'price_live_pack',
+      monthly_10: '',
+      monthly_20: 'price_live_pro',
+    }
+    expect(hasWebPriceId('starter', ids)).toBe(false)
+    expect(hasWebPriceId('monthly_10', ids)).toBe(false)
+    expect(hasWebPriceId('payg', ids)).toBe(true)
+  })
+})
+
+describe('pricing copy', () => {
+  test('switches every customer-facing number together', () => {
+    expect(getPricingCopy(false)).toMatchObject({
+      proPower: 30000,
+      packValidity: '31 days',
+      signupPower: 5000,
+      showTrialAndBonus: false,
+    })
+    expect(getPricingCopy(true)).toMatchObject({
+      proPower: 40000,
+      packValidity: '12 months',
+      signupPower: 2500,
+      showTrialAndBonus: true,
+    })
   })
 })
 
