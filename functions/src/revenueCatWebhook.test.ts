@@ -774,7 +774,7 @@ test('revenueCatWebhookHandler downgrades and claws back on a subscription refun
   assert.equal(upsertCalls[0].planStatus, 'cancelled')
   assert.equal(upsertCalls[0].subscriptionProvider, null)
   assert.equal(adjustCalls.length, 1)
-  assert.equal(adjustCalls[0].delta, -30000) // SUBSCRIPTION_RENEWAL_CREDIT_AMOUNT
+  assert.equal(adjustCalls[0].delta, -40000) // SUBSCRIPTION_CREDITS_BY_TIER.monthly_20
   assert.equal(adjustCalls[0].reason, 'revenuecat_refund')
   assert.equal(adjustCalls[0].referenceId, 'rc_sub_txn_1779235200000_refund') // Date.UTC(2026, 4, 20)
 })
@@ -821,7 +821,7 @@ test('revenueCatWebhookHandler claws back on a CUSTOMER_SUPPORT refund missing e
   assert.equal(upsertCalls[0].planTier, 'free')
   assert.equal(upsertCalls[0].planStatus, 'cancelled')
   assert.equal(adjustCalls.length, 1)
-  assert.equal(adjustCalls[0].delta, -30000)
+  assert.equal(adjustCalls[0].delta, -40000)
   assert.equal(adjustCalls[0].referenceId, 'rc_sub_txn_rc_void_txn_refund')
 })
 
@@ -1245,4 +1245,131 @@ test('revenueCatWebhookHandler is a no-op on BILLING_ISSUE and TRANSFER', async 
     assert.equal(res.statusCode, 200, `${type} should 200`)
     assert.equal(upsertCalls, 0, `${type} should not change state`)
   }
+})
+
+// ── Pricing (Dec 2026): starter pack, Plus tier, first-purchase bonus ──────────
+
+function rcPricingDeps(opts: { hasPaidGrant?: boolean; grantAmount?: number | null } = {}) {
+  const added: Array<{ amount: number; referenceId?: string }> = []
+  const renewed: Array<{ amount: number; referenceId: string }> = []
+  const upserts: Array<{ planTier: string }> = []
+  const adjusts: Array<{ delta: number; referenceId?: string }> = []
+  const deps = {
+    findUserByFirebaseUid: async () => ({ id: 'cloud-user-1' }),
+    getSubscription: async () => null,
+    upsertSubscription: async (p: { planTier: string }) => {
+      upserts.push(p)
+    },
+    renewSubscriptionCredits: async (_u: string, amount: number, _e: Date, referenceId: string) => {
+      renewed.push({ amount, referenceId })
+      return true
+    },
+    addCredits: async (
+      _u: string,
+      amount: number,
+      _e: Date | null,
+      _t: string,
+      referenceId?: string,
+    ) => {
+      added.push({ amount, referenceId })
+    },
+    adjustCredits: async (_u: string, delta: number, _r: string, referenceId?: string) => {
+      adjusts.push({ delta, referenceId })
+    },
+    sendPurchaseEvent: async () => undefined,
+    sendRefundEvent: async () => undefined,
+    hasPaidGrant: async () => opts.hasPaidGrant ?? false,
+    getGrantAmount: async () => opts.grantAmount ?? null,
+  }
+  return { deps, added, renewed, upserts, adjusts }
+}
+
+function rcEvent(event: Record<string, unknown>) {
+  return {
+    method: 'POST',
+    headers: { authorization: 'Bearer rc-secret' },
+    body: { event: { app_user_id: 'uid_123', ...event } },
+  } as never
+}
+
+test('RevenueCat starter pack grants 4,000 Power, doubled on a first purchase', async () => {
+  const res = createResponseRecorder()
+  const { deps, added } = rcPricingDeps({ hasPaidGrant: false })
+  await revenueCatWebhookHandler(
+    rcEvent({
+      type: 'NON_RENEWING_PURCHASE',
+      product_id: 'power_starter_4000',
+      original_transaction_id: 'rc_starter_txn',
+    }),
+    res as never,
+    deps,
+  )
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(added, [{ amount: 8000, referenceId: 'rc_starter_txn' }])
+})
+
+test('RevenueCat pack is not doubled after a prior paid grant', async () => {
+  const res = createResponseRecorder()
+  const { deps, added } = rcPricingDeps({ hasPaidGrant: true })
+  await revenueCatWebhookHandler(
+    rcEvent({
+      type: 'NON_RENEWING_PURCHASE',
+      product_id: 'credit_100',
+      original_transaction_id: 'rc_pack_txn',
+    }),
+    res as never,
+    deps,
+  )
+  assert.deepEqual(added, [{ amount: 10000, referenceId: 'rc_pack_txn' }])
+})
+
+test('RevenueCat Plus (Android base plan) maps to monthly_10 with 15,000 Power, doubled first', async () => {
+  const res = createResponseRecorder()
+  const { deps, renewed, upserts } = rcPricingDeps({ hasPaidGrant: false })
+  await revenueCatWebhookHandler(
+    rcEvent({
+      type: 'INITIAL_PURCHASE',
+      product_id: 'monthly_10_subscription:monthly-usd-10',
+      original_transaction_id: 'rc_plus_txn',
+      expiration_at_ms: 1_800_000_000_000,
+    }),
+    res as never,
+    deps,
+  )
+  assert.equal(res.statusCode, 200)
+  assert.equal(upserts[0]?.planTier, 'monthly_10')
+  assert.deepEqual(renewed, [{ amount: 30000, referenceId: 'rc_plus_txn_1800000000000' }])
+})
+
+test('RevenueCat pack refund claws back the Power actually granted (incl. bonus)', async () => {
+  const res = createResponseRecorder()
+  const { deps, adjusts } = rcPricingDeps({ grantAmount: 8000 })
+  await revenueCatWebhookHandler(
+    rcEvent({
+      type: 'CANCELLATION',
+      product_id: 'power_starter_4000',
+      cancel_reason: 'CUSTOMER_SUPPORT',
+      original_transaction_id: 'rc_starter_txn',
+    }),
+    res as never,
+    deps,
+  )
+  assert.deepEqual(adjusts, [{ delta: -8000, referenceId: 'rc_starter_txn_refund' }])
+})
+
+test('RevenueCat subscription refund claws back the granted cycle amount', async () => {
+  const res = createResponseRecorder()
+  const { deps, adjusts } = rcPricingDeps({ grantAmount: 30000 })
+  await revenueCatWebhookHandler(
+    rcEvent({
+      type: 'CANCELLATION',
+      product_id: 'monthly_10_subscription',
+      cancel_reason: 'CUSTOMER_SUPPORT',
+      original_transaction_id: 'rc_plus_txn',
+      expiration_at_ms: 1_800_000_000_000,
+    }),
+    res as never,
+    deps,
+  )
+  assert.deepEqual(adjusts, [{ delta: -30000, referenceId: 'rc_plus_txn_1800000000000_refund' }])
 })

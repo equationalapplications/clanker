@@ -1,10 +1,15 @@
-import { eq, sql, and, or, isNull, gt, ne, like } from 'drizzle-orm'
+import { eq, sql, and, or, isNull, gt, ne, like, inArray } from 'drizzle-orm'
 import * as logger from 'firebase-functions/logger'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { getDb } from '../db/cloudSql.js'
 import { subscriptions, creditTransactions, creditSpendEvents } from '../db/schema.js'
 import type { TransactionType } from '../db/schema.js'
 import type * as schema from '../db/schema.js'
+import {
+  SIGNUP_CREDIT_AMOUNT,
+  TRIAL_CLAIM_DAYS,
+  TRIAL_DAILY_CLAIM_AMOUNT,
+} from '../constants/credits.js'
 
 type DbTx = NodePgDatabase<typeof schema>
 
@@ -133,6 +138,20 @@ async function syncSubscriptionCache(tx: DbTx, userId: string): Promise<number> 
 
 interface CreditServiceDeps {
   getDb: typeof getDb
+}
+
+export const TRIAL_DAILY_REASON = 'trial_daily'
+const trialDayReference = (dayIndex: number) => `trial_day_${dayIndex}`
+
+export type TrialStatus = {
+  /** Account is inside its daily-claim window. */
+  eligible: boolean
+  /** Today's claim has not been taken yet. */
+  claimableNow: boolean
+  /** 0-based day since signup, or null when not eligible. */
+  dayIndex: number | null
+  /** Claim days left including today. */
+  daysRemaining: number
 }
 
 export const createCreditService = (deps: CreditServiceDeps = { getDb }) => {
@@ -500,6 +519,138 @@ export const createCreditService = (deps: CreditServiceDeps = { getDb }) => {
         await syncSubscriptionCache(tx, userId)
         return true
       })
+    },
+
+    /**
+     * True when the user already holds a paid grant (subscription cycle or pack).
+     * `excludeReferenceId` ignores the grant being written right now, so a
+     * webhook retry computes the same first-purchase bonus as the original try
+     * (addCredits rejects a retry whose delta differs from the stored row).
+     */
+    async hasPaidGrant(userId: string, excludeReferenceId?: string): Promise<boolean> {
+      const db = await deps.getDb()
+      const conditions = [
+        eq(creditTransactions.userId, userId),
+        inArray(creditTransactions.transactionType, ['subscription', 'one_time']),
+        gt(creditTransactions.delta, 0),
+      ]
+      if (excludeReferenceId) {
+        conditions.push(
+          or(
+            isNull(creditTransactions.referenceId),
+            ne(creditTransactions.referenceId, excludeReferenceId),
+          )!,
+        )
+      }
+      const rows = await db
+        .select({ id: creditTransactions.id })
+        .from(creditTransactions)
+        .where(and(...conditions))
+        .limit(1)
+      return rows.length > 0
+    },
+
+    /** Power actually granted for a referenceId (used to claw back refunds exactly). */
+    async getGrantAmount(userId: string, referenceId: string): Promise<number | null> {
+      const db = await deps.getDb()
+      const rows = await db
+        .select({ initialAmount: creditTransactions.initialAmount })
+        .from(creditTransactions)
+        .where(
+          and(
+            eq(creditTransactions.userId, userId),
+            eq(creditTransactions.referenceId, referenceId),
+            gt(creditTransactions.delta, 0),
+          ),
+        )
+        .limit(1)
+      return rows[0]?.initialAmount ?? null
+    },
+
+    /**
+     * Daily free-trial claim. Eligible only for accounts whose signup grant is
+     * the current SIGNUP_CREDIT_AMOUNT (older accounts got the larger one-time
+     * grant), on days 0..TRIAL_CLAIM_DAYS-1 counted from that grant. One claim
+     * per day, enforced by the (user_id, reason, reference_id) unique index.
+     */
+    async getTrialStatus(userId: string, now: Date = new Date()): Promise<TrialStatus> {
+      const db = await deps.getDb()
+      const signup = await db
+        .select({
+          initialAmount: creditTransactions.initialAmount,
+          createdAt: creditTransactions.createdAt,
+        })
+        .from(creditTransactions)
+        .where(
+          and(
+            eq(creditTransactions.userId, userId),
+            eq(creditTransactions.reason, 'signup'),
+            eq(creditTransactions.referenceId, 'signup'),
+          ),
+        )
+        .limit(1)
+      const grant = signup[0]
+      if (!grant || grant.initialAmount !== SIGNUP_CREDIT_AMOUNT || !grant.createdAt) {
+        return { eligible: false, claimableNow: false, dayIndex: null, daysRemaining: 0 }
+      }
+      const createdAt =
+        grant.createdAt instanceof Date ? grant.createdAt : new Date(grant.createdAt)
+      const dayIndex = Math.floor((now.getTime() - createdAt.getTime()) / 86_400_000)
+      if (!Number.isFinite(dayIndex) || dayIndex < 0 || dayIndex >= TRIAL_CLAIM_DAYS) {
+        return { eligible: false, claimableNow: false, dayIndex: null, daysRemaining: 0 }
+      }
+      const claimed = await db
+        .select({ id: creditTransactions.id })
+        .from(creditTransactions)
+        .where(
+          and(
+            eq(creditTransactions.userId, userId),
+            eq(creditTransactions.reason, TRIAL_DAILY_REASON),
+            eq(creditTransactions.referenceId, trialDayReference(dayIndex)),
+          ),
+        )
+        .limit(1)
+      return {
+        eligible: true,
+        claimableNow: claimed.length === 0,
+        dayIndex,
+        daysRemaining: TRIAL_CLAIM_DAYS - dayIndex,
+      }
+    },
+
+    async claimTrialDay(
+      userId: string,
+      now: Date = new Date(),
+    ): Promise<{ claimed: boolean; amount: number; status: TrialStatus }> {
+      const status = await service.getTrialStatus(userId, now)
+      if (!status.eligible || !status.claimableNow || status.dayIndex === null) {
+        return { claimed: false, amount: 0, status }
+      }
+      const db = await deps.getDb()
+      const claimed = await db.transaction(async (tx: DbTx) => {
+        const inserted = await tx
+          .insert(creditTransactions)
+          .values({
+            userId,
+            delta: TRIAL_DAILY_CLAIM_AMOUNT,
+            reason: TRIAL_DAILY_REASON,
+            referenceId: trialDayReference(status.dayIndex!),
+            initialAmount: TRIAL_DAILY_CLAIM_AMOUNT,
+            remainingBalance: TRIAL_DAILY_CLAIM_AMOUNT,
+            transactionType: 'signup',
+            expiresAt: null,
+          })
+          .onConflictDoNothing()
+          .returning({ id: creditTransactions.id })
+        if (inserted.length === 0) return false
+        await syncSubscriptionCache(tx, userId)
+        return true
+      })
+      return {
+        claimed,
+        amount: claimed ? TRIAL_DAILY_CLAIM_AMOUNT : 0,
+        status: { ...status, claimableNow: false },
+      }
     },
 
     async getLastProcessedChargeRefundTotal(chargeId: string): Promise<number> {

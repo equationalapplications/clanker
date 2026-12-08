@@ -69,7 +69,7 @@ export const subscriptions = pgTable(
   (table) => ({
     planTierCheck: check(
       'plan_tier_check',
-      sql`${table.planTier} IN ('free', 'monthly_20', 'monthly_50', 'payg')`,
+      sql`${table.planTier} IN ('free', 'monthly_10', 'monthly_20', 'monthly_50', 'payg')`,
     ),
     planStatusCheck: check(
       'plan_status_check',

@@ -383,7 +383,7 @@ test('handleInvoicePaymentSucceeded renews subscription credits only on subscrip
 
   assert.deepEqual(renewalArgs, {
     userId: 'user-1',
-    amount: 30000,
+    amount: 40000,
     expiresAt: new Date(1710000000 * 1000),
     referenceId: 'sub_sub_123_1710000000',
   })
@@ -667,7 +667,7 @@ test('handleSubscriptionUpdated renews credits when planStatus is active', async
 
   assert.deepEqual(renewalArgs, {
     userId: 'user-1',
-    amount: 30000,
+    amount: 40000,
     expiresAt: new Date(1720000000 * 1000),
     referenceId: 'sub_sub_abc_1720000000',
   })
@@ -882,7 +882,7 @@ test('handleSubscriptionUpdated falls back to metadata.firebase_uid when custome
   assert.equal(firebaseUidLookedUp, 'firebase-uid-1')
   assert.deepEqual(renewalArgs, {
     userId: 'user-1',
-    amount: 30000,
+    amount: 40000,
     expiresAt: new Date(1720000000 * 1000),
     referenceId: 'sub_sub_abc_1720000000',
   })
@@ -1903,4 +1903,135 @@ test('handleChargeRefunded skips GA4 refund when firebaseUid is missing', async 
   )
 
   assert.equal(called, false)
+})
+
+// ── Pricing (Dec 2026): starter pack, Plus tier, first-purchase bonus ──────────
+
+const PRICING_PRICE_IDS = {
+  monthly10: 'price_monthly_10',
+  monthly20: 'price_monthly_20',
+  monthly50: 'price_monthly_50',
+  creditPack: 'price_credit_pack',
+  starterPack: 'price_starter_pack',
+}
+
+function pricingCheckout(
+  lineItems: Array<{ price: { id: string }; quantity: number }>,
+  opts: {
+    subscription?: string | null
+    periodEnd?: number
+  } = {},
+) {
+  const session = {
+    id: 'cs_pricing',
+    customer_details: { email: 'buyer@example.com' },
+    customer_email: 'buyer@example.com',
+    client_reference_id: null,
+    subscription: opts.subscription ?? null,
+    customer: 'cus_pricing',
+    currency: 'usd',
+  } as unknown as Stripe.Checkout.Session
+  const stripe = {
+    checkout: {
+      sessions: {
+        listLineItems: async () => ({
+          data: lineItems.map((li) => ({ ...li, amount_total: 499 })),
+        }),
+      },
+    },
+    subscriptions: {
+      retrieve: async () => ({ current_period_end: opts.periodEnd ?? 1_800_000_000 }),
+    },
+  } as unknown as Stripe
+  return { session, stripe }
+}
+
+function pricingDeps(hasPaidGrant: boolean | undefined) {
+  const added: Array<{ amount: number; referenceId?: string }> = []
+  const renewed: Array<{ amount: number; referenceId: string }> = []
+  const upserts: Array<{ planTier: string }> = []
+  const hasPaidCalls: Array<string | undefined> = []
+  const deps = {
+    findUserByEmail: async (email: string) => ({ id: 'user-1', email, firebaseUid: 'fb-1' }),
+    findUserByFirebaseUid: async () => null,
+    findUserByStripeCustomerId: async () => null,
+    upsertSubscription: async (p: { planTier: string }) => {
+      upserts.push(p)
+    },
+    renewSubscriptionCredits: async (_u: string, amount: number, _e: Date, referenceId: string) => {
+      renewed.push({ amount, referenceId })
+      return true
+    },
+    addCredits: async (
+      _u: string,
+      amount: number,
+      _e: Date | null,
+      _t: string,
+      referenceId?: string,
+    ) => {
+      added.push({ amount, referenceId })
+    },
+    adjustCredits: async () => {},
+    sendPurchaseEvent: async () => {},
+    ...(hasPaidGrant === undefined
+      ? {}
+      : {
+          hasPaidGrant: async (_u: string, exclude?: string) => {
+            hasPaidCalls.push(exclude)
+            return hasPaidGrant
+          },
+        }),
+  }
+  return { deps, added, renewed, upserts, hasPaidCalls }
+}
+
+test('starter pack checkout grants 4,000 Power, doubled on a first purchase', async () => {
+  const { session, stripe } = pricingCheckout([
+    { price: { id: 'price_starter_pack' }, quantity: 1 },
+  ])
+  const { deps, added, hasPaidCalls } = pricingDeps(false)
+  await handleCheckoutCompleted(stripe, session, PRICING_PRICE_IDS, deps as never)
+  assert.deepEqual(added, [{ amount: 8000, referenceId: 'cs_pricing' }])
+  // The grant being written is excluded so webhook retries compute the same amount.
+  assert.deepEqual(hasPaidCalls, ['cs_pricing'])
+})
+
+test('pack checkout is not doubled once the user has a paid grant', async () => {
+  const { session, stripe } = pricingCheckout([{ price: { id: 'price_credit_pack' }, quantity: 1 }])
+  const { deps, added } = pricingDeps(true)
+  await handleCheckoutCompleted(stripe, session, PRICING_PRICE_IDS, deps as never)
+  assert.deepEqual(added, [{ amount: 10000, referenceId: 'cs_pricing' }])
+})
+
+test('pack checkout grants the base amount when the bonus lookup is unavailable', async () => {
+  const { session, stripe } = pricingCheckout([{ price: { id: 'price_credit_pack' }, quantity: 2 }])
+  const { deps, added } = pricingDeps(undefined)
+  await handleCheckoutCompleted(stripe, session, PRICING_PRICE_IDS, deps as never)
+  assert.deepEqual(added, [{ amount: 20000, referenceId: 'cs_pricing' }])
+})
+
+test('Plus checkout sets the monthly_10 tier and grants 15,000 Power (30,000 first time)', async () => {
+  const { session, stripe } = pricingCheckout(
+    [{ price: { id: 'price_monthly_10' }, quantity: 1 }],
+    {
+      subscription: 'sub_plus',
+      periodEnd: 1_800_000_000,
+    },
+  )
+  const { deps, renewed, upserts } = pricingDeps(false)
+  await handleCheckoutCompleted(stripe, session, PRICING_PRICE_IDS, deps as never)
+  assert.equal(upserts[0]?.planTier, 'monthly_10')
+  assert.deepEqual(renewed, [{ amount: 30000, referenceId: 'sub_sub_plus_1800000000' }])
+})
+
+test('Pro checkout grants 40,000 Power on a repeat purchase', async () => {
+  const { session, stripe } = pricingCheckout(
+    [{ price: { id: 'price_monthly_20' }, quantity: 1 }],
+    {
+      subscription: 'sub_pro',
+    },
+  )
+  const { deps, renewed } = pricingDeps(true)
+  await handleCheckoutCompleted(stripe, session, PRICING_PRICE_IDS, deps as never)
+  assert.equal(renewed[0]?.amount, 40000)
 })

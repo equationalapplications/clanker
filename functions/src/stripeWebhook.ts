@@ -14,7 +14,10 @@ import { stripeEventDedupeService } from './services/stripeEventDedupeService.js
 import {
   CREDIT_PACK_AMOUNT,
   CREDIT_PACK_EXPIRY_MS,
-  SUBSCRIPTION_RENEWAL_CREDIT_AMOUNT,
+  FIRST_PURCHASE_MULTIPLIER,
+  STARTER_PACK_AMOUNT,
+  SUBSCRIPTION_CREDITS_BY_TIER,
+  type SubscriptionTier,
 } from './constants/credits.js'
 import {
   sendPurchaseEvent as sendGa4PurchaseEvent,
@@ -75,6 +78,8 @@ interface StripeWebhookDeps {
   unmarkEventProcessed: (eventId: string) => Promise<void>
   expireProcessingClaim: (eventId: string) => Promise<void>
   getLastProcessedChargeRefundTotal: (chargeId: string) => Promise<number>
+  /** True when the user already has a paid grant other than `excludeReferenceId`. */
+  hasPaidGrant?: (userId: string, excludeReferenceId?: string) => Promise<boolean>
 }
 
 const defaultDeps: StripeWebhookDeps = {
@@ -163,13 +168,42 @@ const defaultDeps: StripeWebhookDeps = {
   async getLastProcessedChargeRefundTotal(chargeId: string) {
     return creditService.getLastProcessedChargeRefundTotal(chargeId)
   },
+  async hasPaidGrant(userId: string, excludeReferenceId?: string) {
+    return creditService.hasPaidGrant(userId, excludeReferenceId)
+  },
+}
+
+/**
+ * Power for a paid grant, doubled when it is the user's first paid grant.
+ * Never throws: on a lookup failure it grants the base amount.
+ */
+async function withFirstPurchaseBonus(
+  deps: StripeWebhookDeps,
+  userId: string,
+  baseAmount: number,
+  referenceId: string,
+): Promise<number> {
+  if (!deps.hasPaidGrant) return baseAmount
+  try {
+    const hasPrior = await deps.hasPaidGrant(userId, referenceId)
+    return hasPrior ? baseAmount : baseAmount * FIRST_PURCHASE_MULTIPLIER
+  } catch (err) {
+    logger.error('first-purchase bonus lookup failed; granting base amount', {
+      err,
+      userId,
+      referenceId,
+    })
+    return baseAmount
+  }
 }
 
 type StripeExpandableId = string | { id?: string } | null | undefined
 type StripePriceIds = {
+  monthly10?: string
   monthly20: string
   monthly50: string
   creditPack: string
+  starterPack?: string
 }
 
 type StripeWebhookRequest = Request & { rawBody: Buffer }
@@ -185,7 +219,7 @@ function getStripeId(value: StripeExpandableId): string | null {
 }
 
 function getRequiredStripePriceIds(): StripePriceIds {
-  const { monthly20, monthly50, creditPack } = getStripePriceIds()
+  const { monthly10, monthly20, monthly50, creditPack, starterPack } = getStripePriceIds()
   const missing: string[] = []
 
   if (!monthly20) missing.push('STRIPE_MONTHLY_20_PRICE_ID')
@@ -198,26 +232,36 @@ function getRequiredStripePriceIds(): StripePriceIds {
   }
 
   return {
+    // Optional: Plus tier and starter pack are matched only once configured.
+    ...(monthly10 ? { monthly10 } : {}),
     monthly20: monthly20 as string,
     monthly50: monthly50 as string,
     creditPack: creditPack as string,
+    ...(starterPack ? { starterPack } : {}),
   }
 }
 
-function getTierByPriceId(
-  priceId: string,
-  priceIds: StripePriceIds,
-): 'monthly_20' | 'monthly_50' | undefined {
-  const { monthly20, monthly50 } = priceIds
+function getTierByPriceId(priceId: string, priceIds: StripePriceIds): SubscriptionTier | undefined {
+  const { monthly10, monthly20, monthly50 } = priceIds
+  if (monthly10 && priceId === monthly10) return 'monthly_10'
   if (priceId === monthly20) return 'monthly_20'
   if (priceId === monthly50) return 'monthly_50'
   return undefined
 }
 
+/** Power per unit for a one-time pack price, or 0 when the price is not a pack. */
+export function getPackPowerByPriceId(
+  priceId: string | undefined,
+  priceIds: StripePriceIds,
+): number {
+  if (!priceId) return 0
+  if (priceId === priceIds.creditPack) return CREDIT_PACK_AMOUNT
+  if (priceIds.starterPack && priceId === priceIds.starterPack) return STARTER_PACK_AMOUNT
+  return 0
+}
+
 function isCreditPackPriceId(priceId: string | undefined, priceIds: StripePriceIds): boolean {
-  if (!priceId) return false
-  const { creditPack } = priceIds
-  return priceId === creditPack
+  return getPackPowerByPriceId(priceId, priceIds) > 0
 }
 
 export function getInvoiceLineItemPriceId(item: Stripe.InvoiceLineItem): string | undefined {
@@ -240,6 +284,15 @@ export function getCreditPackQuantityFromInvoice(
     }
   }
   return quantity
+}
+
+/** Total base pack Power on an invoice (pack and starter lines, times quantity). */
+export function getPackPowerFromInvoice(invoice: Stripe.Invoice, priceIds: StripePriceIds): number {
+  let power = 0
+  for (const item of invoice.lines.data) {
+    power += getPackPowerByPriceId(getInvoiceLineItemPriceId(item), priceIds) * (item.quantity ?? 1)
+  }
+  return power
 }
 
 function getStripeClient(): Stripe {
@@ -537,6 +590,7 @@ export async function handleCheckoutCompleted(
   const lineItems = await stripe.checkout.sessions.listLineItems(session.id, { limit: 10 })
 
   let totalCreditPackQty = 0
+  let totalPackPower = 0
   let creditPackValueMinorUnits = 0
   for (const item of lineItems.data) {
     const priceId = item.price?.id
@@ -570,9 +624,15 @@ export async function handleCheckoutCompleted(
           if (typeof periodEnd === 'number' && Number.isFinite(periodEnd)) {
             const cycleEnd = new Date(periodEnd * 1000)
             const referenceId = `sub_${subscriptionId}_${periodEnd}`
+            const amount = await withFirstPurchaseBonus(
+              deps,
+              user.id,
+              SUBSCRIPTION_CREDITS_BY_TIER[tier],
+              referenceId,
+            )
             const granted = await deps.renewSubscriptionCredits(
               user.id,
-              SUBSCRIPTION_RENEWAL_CREDIT_AMOUNT,
+              amount,
               cycleEnd,
               referenceId,
             )
@@ -596,22 +656,18 @@ export async function handleCheckoutCompleted(
       })
     } else if (isCreditPackPriceId(priceId, priceIds)) {
       totalCreditPackQty += item.quantity ?? 1
+      totalPackPower += getPackPowerByPriceId(priceId, priceIds) * (item.quantity ?? 1)
       creditPackValueMinorUnits += item.amount_total ?? 0
     }
   }
 
-  if (totalCreditPackQty > 0) {
+  if (totalCreditPackQty > 0 && totalPackPower > 0) {
     const expiresAt = new Date(Date.now() + CREDIT_PACK_EXPIRY_MS)
-    await deps.addCredits(
-      user.id,
-      CREDIT_PACK_AMOUNT * totalCreditPackQty,
-      expiresAt,
-      'one_time',
-      session.id,
-    )
+    const credits = await withFirstPurchaseBonus(deps, user.id, totalPackPower, session.id)
+    await deps.addCredits(user.id, credits, expiresAt, 'one_time', session.id)
     logger.info('checkout.session.completed: credits added', {
       email: customerEmail,
-      credits: CREDIT_PACK_AMOUNT * totalCreditPackQty,
+      credits,
     })
 
     if (user.firebaseUid) {
@@ -703,12 +759,13 @@ export async function handleSubscriptionUpdated(
     if (typeof periodEnd === 'number' && Number.isFinite(periodEnd)) {
       const cycleEnd = new Date(periodEnd * 1000)
       const referenceId = `sub_${sub.id}_${periodEnd}`
-      const renewed = await deps.renewSubscriptionCredits(
+      const amount = await withFirstPurchaseBonus(
+        deps,
         user.id,
-        SUBSCRIPTION_RENEWAL_CREDIT_AMOUNT,
-        cycleEnd,
+        SUBSCRIPTION_CREDITS_BY_TIER[tier],
         referenceId,
       )
+      const renewed = await deps.renewSubscriptionCredits(user.id, amount, cycleEnd, referenceId)
       logger.info(
         renewed
           ? 'customer.subscription.updated: subscription credits renewed'
@@ -786,9 +843,15 @@ export async function handleInvoicePaymentSucceeded(
         if (typeof periodEnd === 'number' && Number.isFinite(periodEnd)) {
           // Use sub_${id}_${periodEnd} so this is idempotent with customer.subscription.updated.
           const referenceId = `sub_${subscriptionId}_${periodEnd}`
+          const cyclePriceId = (
+            stripeSub as unknown as { items?: { data?: Array<{ price?: { id?: string } }> } }
+          ).items?.data?.[0]?.price?.id
+          const cycleTier = cyclePriceId ? getTierByPriceId(cyclePriceId, priceIds) : undefined
+          const baseAmount = SUBSCRIPTION_CREDITS_BY_TIER[cycleTier ?? 'monthly_20']
+          const amount = await withFirstPurchaseBonus(deps, user.id, baseAmount, referenceId)
           const renewed = await deps.renewSubscriptionCredits(
             user.id,
-            SUBSCRIPTION_RENEWAL_CREDIT_AMOUNT,
+            amount,
             new Date(periodEnd * 1000),
             referenceId,
           )
@@ -835,25 +898,14 @@ export async function handleInvoicePaymentSucceeded(
   // Only handle non-subscription invoices (one-time PAYG credit pack purchases).
   // Aggregate across all matching line items before calling addCredits to avoid
   // hitting the idempotency unique constraint on a shared invoice.id referenceId.
-  let invoiceCreditPackQty = 0
-  for (const item of invoice.lines.data) {
-    const priceId = getInvoiceLineItemPriceId(item)
-    if (isCreditPackPriceId(priceId, priceIds)) {
-      invoiceCreditPackQty += item.quantity ?? 1
-    }
-  }
-  if (invoiceCreditPackQty > 0) {
+  const invoicePackPower = getPackPowerFromInvoice(invoice, priceIds)
+  if (invoicePackPower > 0 && invoice.id) {
     const expiresAt = new Date(Date.now() + CREDIT_PACK_EXPIRY_MS)
-    await deps.addCredits(
-      user.id,
-      CREDIT_PACK_AMOUNT * invoiceCreditPackQty,
-      expiresAt,
-      'one_time',
-      invoice.id,
-    )
+    const credits = await withFirstPurchaseBonus(deps, user.id, invoicePackPower, invoice.id)
+    await deps.addCredits(user.id, credits, expiresAt, 'one_time', invoice.id)
     logger.info('invoice.payment_succeeded: credits added', {
       email: customerEmail,
-      credits: CREDIT_PACK_AMOUNT * invoiceCreditPackQty,
+      credits,
     })
   }
 }
@@ -874,6 +926,7 @@ export async function handleChargeRefunded(
   if (!user) return
 
   let creditPackQty = 0
+  let packPower = 0
   let isSubscriptionRefund = false
   type ChargeWithInvoice = { invoice?: string | { id: string } }
   const invoiceRef = (charge as unknown as ChargeWithInvoice).invoice
@@ -883,11 +936,13 @@ export async function handleChargeRefunded(
     const invoice = await stripe.invoices.retrieve(invoiceId)
     isSubscriptionRefund = !!invoice.parent?.subscription_details?.subscription
     creditPackQty = getCreditPackQuantityFromInvoice(invoice, priceIds)
+    packPower = getPackPowerFromInvoice(invoice, priceIds)
   }
 
   // Backward-compatible fallback for older charges that may have metadata set directly.
   if (creditPackQty === 0 && isCreditPackPriceId(charge.metadata?.price_id, priceIds)) {
     creditPackQty = Number(charge.metadata?.quantity ?? 1)
+    packPower = getPackPowerByPriceId(charge.metadata?.price_id, priceIds) * creditPackQty
   }
 
   if (creditPackQty > 0) {
@@ -902,7 +957,7 @@ export async function handleChargeRefunded(
       return
     }
 
-    const totalCredits = CREDIT_PACK_AMOUNT * creditPackQty
+    const totalCredits = packPower
     const targetTotalDeduction =
       charge.amount > 0 ? Math.floor(totalCredits * (charge.amount_refunded / charge.amount)) : 0
     const previousTargetDeduction =

@@ -139,7 +139,7 @@ async function seed() {
       created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
       CONSTRAINT plan_tier_check
-        CHECK (plan_tier IN ('free', 'monthly_20', 'monthly_50', 'payg')),
+        CHECK (plan_tier IN ('free', 'monthly_10', 'monthly_20', 'monthly_50', 'payg')),
       CONSTRAINT plan_status_check
         CHECK (plan_status IN ('active', 'cancelled', 'expired'))
     )

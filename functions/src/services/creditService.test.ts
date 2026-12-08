@@ -1128,3 +1128,89 @@ test('spendCredits coerces string net-balance aggregate before the insufficient 
   // Net balance "100" >= 50 passes the gate; empty allocation rows → null result.
   assert.equal(result, null)
 })
+
+// ---------------------------------------------------------------------------
+// Free trial daily claim (Dec 2026 pricing)
+// ---------------------------------------------------------------------------
+
+function queuedSelectDb(rowSets: unknown[][], tx?: unknown) {
+  let i = 0
+  return {
+    select: () => ({
+      from: () => ({
+        where: () => {
+          const rows = rowSets[i++] ?? []
+          return Object.assign(Promise.resolve(rows), { limit: async () => rows })
+        },
+      }),
+    }),
+    transaction: async (fn: (t: unknown) => Promise<unknown>) => fn(tx),
+  }
+}
+
+const DAY = 86_400_000
+const signupAt = new Date('2026-12-10T12:00:00Z')
+
+test('getTrialStatus: eligible and claimable on day 2 of a 2,500-Power signup', async () => {
+  const db = queuedSelectDb([[{ initialAmount: 2500, createdAt: signupAt }], []])
+  const service = createCreditService({ getDb: async () => db as never })
+  const status = await service.getTrialStatus('u1', new Date(signupAt.getTime() + 2 * DAY + 60_000))
+  assert.deepEqual(status, { eligible: true, claimableNow: true, dayIndex: 2, daysRemaining: 8 })
+})
+
+test('getTrialStatus: already claimed today is not claimable', async () => {
+  const db = queuedSelectDb([[{ initialAmount: 2500, createdAt: signupAt }], [{ id: 'row' }]])
+  const service = createCreditService({ getDb: async () => db as never })
+  const status = await service.getTrialStatus('u1', new Date(signupAt.getTime() + 1000))
+  assert.equal(status.eligible, true)
+  assert.equal(status.claimableNow, false)
+  assert.equal(status.dayIndex, 0)
+})
+
+test('getTrialStatus: older accounts with the 5,000 signup grant are not eligible', async () => {
+  const db = queuedSelectDb([[{ initialAmount: 5000, createdAt: signupAt }]])
+  const service = createCreditService({ getDb: async () => db as never })
+  const status = await service.getTrialStatus('u1', new Date(signupAt.getTime() + 1000))
+  assert.equal(status.eligible, false)
+  assert.equal(status.claimableNow, false)
+})
+
+test('getTrialStatus: the window closes after 10 days', async () => {
+  const db = queuedSelectDb([[{ initialAmount: 2500, createdAt: signupAt }]])
+  const service = createCreditService({ getDb: async () => db as never })
+  const status = await service.getTrialStatus('u1', new Date(signupAt.getTime() + 10 * DAY))
+  assert.equal(status.eligible, false)
+})
+
+test('claimTrialDay inserts 250 Power keyed by the day and reports a duplicate as not claimed', async () => {
+  const inserted: Array<Record<string, unknown>> = []
+  const tx = {
+    insert: () => ({
+      values: (v: Record<string, unknown>) => {
+        inserted.push(v)
+        return { onConflictDoNothing: () => ({ returning: async () => [] }) }
+      },
+    }),
+  }
+  const db = queuedSelectDb([[{ initialAmount: 2500, createdAt: signupAt }], []], tx)
+  const service = createCreditService({ getDb: async () => db as never })
+  const result = await service.claimTrialDay('u1', new Date(signupAt.getTime() + 3 * DAY))
+  assert.equal(inserted.length, 1)
+  assert.equal(inserted[0]!.delta, 250)
+  assert.equal(inserted[0]!.reason, 'trial_daily')
+  assert.equal(inserted[0]!.referenceId, 'trial_day_3')
+  assert.equal(inserted[0]!.transactionType, 'signup')
+  assert.equal(inserted[0]!.expiresAt, null)
+  // Conflict (a parallel claim already won) → nothing granted.
+  assert.equal(result.claimed, false)
+  assert.equal(result.amount, 0)
+})
+
+test('hasPaidGrant is true when a positive subscription or one_time grant exists', async () => {
+  const yes = createCreditService({
+    getDb: async () => queuedSelectDb([[{ id: 'g1' }]]) as never,
+  })
+  const no = createCreditService({ getDb: async () => queuedSelectDb([[]]) as never })
+  assert.equal(await yes.hasPaidGrant('u1', 'ref'), true)
+  assert.equal(await no.hasPaidGrant('u1'), false)
+})
