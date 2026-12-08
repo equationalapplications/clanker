@@ -19,7 +19,10 @@ events AS (
     TIMESTAMP_MICROS(event_timestamp) AS event_timestamp
   FROM `clanker-prod.analytics_544289823.events_*`, bounds
   WHERE _TABLE_SUFFIX BETWEEN bounds.start_suffix AND bounds.end_suffix
-    AND event_name IN ('subscribe_flow_started', 'purchase', 'screen_view', 'page_view')
+    AND event_name IN (
+      'subscribe_flow_started', 'begin_checkout', 'checkout_cancelled', 'checkout_failed',
+      'purchase', 'screen_view', 'page_view'
+    )
 ),
 identity_map AS (
   SELECT user_pseudo_id, ANY_VALUE(user_id) AS user_id
