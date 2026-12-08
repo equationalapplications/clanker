@@ -56,6 +56,16 @@ jest.mock('react-native-paper', () => {
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn() }),
+  useLocalSearchParams: () => ({}),
+}))
+
+jest.mock('~/hooks/usePowerOffers', () => ({
+  usePowerOffers: () => ({
+    trial: null,
+    firstPurchaseBonus: null,
+    isClaiming: false,
+    claimDaily: jest.fn(async () => 0),
+  }),
 }))
 
 jest.mock('expo-router/react-navigation', () => ({
@@ -110,7 +120,7 @@ describe('Subscribe screen monthly_20 button gating (provider-agnostic)', () => 
       tree = create(<SubscribeScreen />)
     })
 
-    expect(tree.root.findAllByProps({ testID: 'subscribe-monthly' })).toHaveLength(0)
+    expect(tree.root.findAllByProps({ testID: 'offer-monthly_20' })).toHaveLength(0)
   })
 
   it('shows the monthly_20 button when isPremium is false', async () => {
@@ -122,6 +132,6 @@ describe('Subscribe screen monthly_20 button gating (provider-agnostic)', () => 
       tree = create(<SubscribeScreen />)
     })
 
-    expect(tree.root.findByProps({ testID: 'subscribe-monthly' })).toBeTruthy()
+    expect(tree.root.findByProps({ testID: 'offer-monthly_20' })).toBeTruthy()
   })
 })

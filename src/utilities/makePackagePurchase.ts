@@ -1,8 +1,10 @@
 import { Linking, Platform } from 'react-native'
 import { randomUUID } from 'expo-crypto'
 import {
+  stripeMonthly10PriceId,
   stripeMonthly20PriceId,
   stripeCreditPackPriceId,
+  stripeStarterPackPriceId,
   REVENUECAT_PRODUCTS,
 } from '../config/constants'
 import { getCurrentUser, purchasePackageStripe } from '../config/firebaseConfig'
@@ -15,24 +17,30 @@ import {
   upsertCheckoutAttempt,
 } from './checkoutStateStore'
 
-export type ProductType = 'monthly_20' | 'monthly_50' | 'payg'
+export type ProductType = 'monthly_10' | 'monthly_20' | 'monthly_50' | 'payg' | 'starter'
 
 type ActiveProductType = Exclude<ProductType, 'monthly_50'>
 
 const STRIPE_PRICE_MAP: Record<ActiveProductType, string> = {
+  monthly_10: stripeMonthly10PriceId,
   monthly_20: stripeMonthly20PriceId,
   payg: stripeCreditPackPriceId,
+  starter: stripeStarterPackPriceId,
 }
 
 const REVENUECAT_PRODUCT_MAP: Record<ActiveProductType, string> = {
+  monthly_10: REVENUECAT_PRODUCTS.MONTHLY_10,
   monthly_20: REVENUECAT_PRODUCTS.MONTHLY_20,
   payg: REVENUECAT_PRODUCTS.CREDIT_PACK,
+  starter: REVENUECAT_PRODUCTS.STARTER_PACK,
 }
 
 /** List price in USD, used as the GA4 `value` for checkout funnel events. */
 const PRODUCT_PRICE_USD: Record<ActiveProductType, number> = {
+  monthly_10: 9.99,
   monthly_20: 20,
   payg: 10,
+  starter: 4.99,
 }
 
 /** GA4-style params shared by the checkout funnel events. */

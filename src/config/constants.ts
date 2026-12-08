@@ -18,10 +18,19 @@ export const stripeMonthly50PriceId =
   process.env.EXPO_PUBLIC_STRIPE_MONTHLY_50_PRICE_ID || 'price_TODO_monthly_50'
 export const stripeCreditPackPriceId =
   process.env.EXPO_PUBLIC_STRIPE_CREDIT_PACK_PRICE_ID || 'price_TODO_credit_pack'
+export const stripeMonthly10PriceId =
+  process.env.EXPO_PUBLIC_STRIPE_MONTHLY_10_PRICE_ID || 'price_TODO_monthly_10'
+export const stripeStarterPackPriceId =
+  process.env.EXPO_PUBLIC_STRIPE_STARTER_PACK_PRICE_ID || 'price_TODO_starter_pack'
+
+// Plus ($9.99/month) and the $4.99 starter pack stay hidden until their store and
+// Stripe products exist. Set EXPO_PUBLIC_ENABLE_NEW_OFFERS=true to show them.
+export const NEW_OFFERS_ENABLED = process.env.EXPO_PUBLIC_ENABLE_NEW_OFFERS === 'true'
 
 // Subscription tier identifiers (must match DB CHECK constraint)
 export const PLAN_TIERS = {
   FREE: 'free',
+  MONTHLY_10: 'monthly_10',
   MONTHLY_20: 'monthly_20',
   MONTHLY_50: 'monthly_50',
   PAYG: 'payg',
@@ -34,6 +43,10 @@ export type PlanTier = (typeof PLAN_TIERS)[keyof typeof PLAN_TIERS]
 export const REVENUECAT_PRODUCTS = {
   // Android base plans use `subscription_id:base_plan_id` format (Play Billing v5).
   // iOS App Store does not have base plans — identifier is just the product ID.
+  MONTHLY_10:
+    Platform.OS === 'android'
+      ? 'monthly_10_subscription:monthly-usd-10'
+      : 'monthly_10_subscription',
   MONTHLY_20:
     Platform.OS === 'android'
       ? 'monthly_20_subscription:monthly-usd-20'
@@ -41,6 +54,8 @@ export const REVENUECAT_PRODUCTS = {
   // MONTHLY_50 intentionally disabled until product is fully configured in RevenueCat.
   // MONTHLY_50: 'monthly_50_subscription',
   CREDIT_PACK: Platform.OS === 'ios' ? 'credit_100' : 'credit_pack_100',
+  // $4.99 / 4,000 Power starter pack — same ID on both stores.
+  STARTER_PACK: 'power_starter_4000',
 }
 
 export const colorsLight = {

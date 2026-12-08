@@ -28,7 +28,15 @@ jest.mock('~/config/constants', () => ({
   stripeMonthly20PriceId: 'price_monthly_20',
   stripeMonthly50PriceId: 'price_monthly_50',
   stripeCreditPackPriceId: 'price_credit_pack',
+  stripeMonthly10PriceId: 'price_monthly_10',
+  stripeStarterPackPriceId: 'price_starter_pack',
   REVENUECAT_PRODUCTS: {
+    get MONTHLY_10() {
+      return mockPlatformOS === 'android'
+        ? 'monthly_10_subscription:monthly-usd-10'
+        : 'monthly_10_subscription'
+    },
+    STARTER_PACK: 'power_starter_4000',
     get MONTHLY_20() {
       return mockPlatformOS === 'android'
         ? 'monthly_20_subscription:monthly-usd-20'
@@ -421,6 +429,50 @@ describe('makePackagePurchase', () => {
       } finally {
         consoleErrorSpy.mockRestore()
       }
+    })
+  })
+
+  describe('new offers (Plus and starter pack)', () => {
+    it('uses the starter Stripe price on web', async () => {
+      await withMockWindowLocation(async () => {
+        const { makePackagePurchase, purchasePackageStripeMock } = createHarness('web')
+        await makePackagePurchase('starter')
+        expect(purchasePackageStripeMock).toHaveBeenCalledWith({
+          priceId: 'price_starter_pack',
+          attemptId: 'attempt-web-uuid',
+        })
+      })
+    })
+
+    it('uses the Plus Stripe price on web', async () => {
+      await withMockWindowLocation(async () => {
+        const { makePackagePurchase, purchasePackageStripeMock } = createHarness('web')
+        await makePackagePurchase('monthly_10')
+        expect(purchasePackageStripeMock).toHaveBeenCalledWith({
+          priceId: 'price_monthly_10',
+          attemptId: 'attempt-web-uuid',
+        })
+      })
+    })
+
+    it('uses the Plus Android base plan and the shared starter product ID on native', async () => {
+      const android = createHarness('android')
+      await android.makePackagePurchase('monthly_10')
+      expect(android.purchaseProductMock).toHaveBeenCalledWith(
+        'monthly_10_subscription:monthly-usd-10',
+      )
+      const ios = createHarness('ios')
+      await ios.makePackagePurchase('starter')
+      expect(ios.purchaseProductMock).toHaveBeenCalledWith('power_starter_4000')
+    })
+
+    it('logs begin_checkout with the starter price', async () => {
+      const { makePackagePurchase } = createHarness('ios')
+      await makePackagePurchase('starter')
+      expect(mockLogEvent).toHaveBeenCalledWith(
+        'begin_checkout',
+        expect.objectContaining({ product_type: 'starter', value: 4.99 }),
+      )
     })
   })
 })

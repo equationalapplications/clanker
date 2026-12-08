@@ -26,7 +26,7 @@ export interface UseWebCheckoutSyncOptions {
 const EXPIRED_MESSAGE = 'Previous checkout timed out'
 
 function isPaygProduct(productType: string): boolean {
-  return productType === 'payg'
+  return productType === 'payg' || productType === 'starter'
 }
 
 function deriveLocks(attempts: CheckoutStoreMap): WebCheckoutLocks {
@@ -38,7 +38,8 @@ function deriveLocks(attempts: CheckoutStoreMap): WebCheckoutLocks {
       continue
     }
 
-    if (attempt.productType === 'payg') {
+    // One-time packs (payg, starter) share the pack lock; everything else is a subscription.
+    if (isPaygProduct(attempt.productType)) {
       isPaygLocked = true
       continue
     }
