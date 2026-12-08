@@ -58,3 +58,38 @@ test('ignores malformed usage frames', () => {
   assert.equal(s.estimatedCostUsd, 0)
   assert.equal(s.costPerMinuteUsd, null)
 })
+
+test('counts only the last usage frame of each turn', () => {
+  const t = createLiveUsageTracker()
+  t.observe({
+    promptTokenCount: 1000,
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 1000 }],
+  })
+  t.observe({
+    promptTokenCount: 1200,
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 1200 }],
+  })
+  t.endTurn()
+  t.endTurn() // no frame since the last boundary: no turn
+  t.observe({
+    promptTokenCount: 1500,
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 1500 }],
+  })
+  const s = t.summary(1) // flushes the open turn
+  assert.equal(s.turns, 2)
+  assert.equal(s.inputTokens.AUDIO, 2700)
+  assert.equal(s.promptTokenTotal, 2700)
+})
+
+test('bills prompt tokens missing from the modality breakdown as text', () => {
+  const t = createLiveUsageTracker()
+  t.add({
+    promptTokenCount: 564,
+    totalTokenCount: 600,
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 539 }],
+  })
+  const s = t.summary(1)
+  assert.equal(s.inputTokens.AUDIO, 539)
+  assert.equal(s.inputTokens.TEXT, 25)
+  assert.equal(s.totalTokenTotal, 600)
+})

@@ -13,11 +13,16 @@ export type LiveUsageMetadata = {
   responseTokensDetails?: ModalityTokenCount[]
   thoughtsTokenCount?: number
   toolUsePromptTokensDetails?: ModalityTokenCount[]
+  totalTokenCount?: number
 }
 
 export type LiveUsageSummary = {
   turns: number
   billedMinutes: number
+  /** Sum of reported promptTokenCount across turns (raw, before modality split). */
+  promptTokenTotal: number
+  /** Sum of reported totalTokenCount across turns. */
+  totalTokenTotal: number
   inputTokens: TokenTotals
   outputTokens: TokenTotals
   estimatedCostUsd: number
@@ -32,14 +37,14 @@ function toModality(raw: string | undefined): Modality {
   return 'TEXT'
 }
 
-function addDetails(totals: TokenTotals, details: unknown): boolean {
-  if (!Array.isArray(details)) return false
-  let added = false
+function addDetails(totals: TokenTotals, details: unknown): number {
+  if (!Array.isArray(details)) return 0
+  let added = 0
   for (const d of details as ModalityTokenCount[]) {
     const n = d?.tokenCount
     if (typeof n === 'number' && Number.isFinite(n) && n > 0) {
       totals[toModality(d.modality)] += n
-      added = true
+      added += n
     }
   }
   return added
@@ -52,39 +57,71 @@ const round6 = (n: number): number => Math.round(n * 1e6) / 1e6
 
 /**
  * Accumulates per-turn Live API usage for one session. The Live API re-bills
- * the whole context window every turn, so summing each frame's prompt tokens
+ * the whole context window every turn, so summing one usage frame per turn
  * approximates what Cloud Billing charges.
+ *
+ * The server may send `usageMetadata` on several frames within a turn, each
+ * carrying the cumulative prompt count, so frames go through `observe()` and
+ * only the last one per turn is counted at `endTurn()`.
+ *
+ * Lower bound caveat: transcription text and some tool-only turns are billed
+ * but not reported in `usageMetadata`.
  */
 export function createLiveUsageTracker() {
   const input = emptyTotals()
   const output = emptyTotals()
   let turns = 0
+  let promptTokenTotal = 0
+  let totalTokenTotal = 0
+  let pending: LiveUsageMetadata | null = null
+
+  function add(usage: LiveUsageMetadata | undefined | null): void {
+    if (!usage || typeof usage !== 'object') return
+    let counted = false
+    const promptCount = positive(usage.promptTokenCount)
+    const classified = addDetails(input, usage.promptTokensDetails)
+    if (classified > 0) counted = true
+    // Bill any prompt tokens the modality breakdown leaves out as text.
+    if (promptCount > classified) {
+      input.TEXT += promptCount - classified
+      counted = true
+    }
+    promptTokenTotal += promptCount
+    totalTokenTotal += positive(usage.totalTokenCount)
+    if (addDetails(input, usage.toolUsePromptTokensDetails) > 0) counted = true
+    if (addDetails(output, usage.responseTokensDetails) > 0) {
+      counted = true
+    } else if (positive(usage.responseTokenCount) > 0) {
+      output.TEXT += positive(usage.responseTokenCount)
+      counted = true
+    }
+    if (positive(usage.thoughtsTokenCount) > 0) {
+      output.TEXT += positive(usage.thoughtsTokenCount)
+      counted = true
+    }
+    if (counted) turns += 1
+  }
 
   return {
-    add(usage: LiveUsageMetadata | undefined | null): void {
-      if (!usage || typeof usage !== 'object') return
-      let counted = false
-      if (addDetails(input, usage.promptTokensDetails)) {
-        counted = true
-      } else if (positive(usage.promptTokenCount) > 0) {
-        input.TEXT += positive(usage.promptTokenCount)
-        counted = true
-      }
-      if (addDetails(input, usage.toolUsePromptTokensDetails)) counted = true
-      if (addDetails(output, usage.responseTokensDetails)) {
-        counted = true
-      } else if (positive(usage.responseTokenCount) > 0) {
-        output.TEXT += positive(usage.responseTokenCount)
-        counted = true
-      }
-      if (positive(usage.thoughtsTokenCount) > 0) {
-        output.TEXT += positive(usage.thoughtsTokenCount)
-        counted = true
-      }
-      if (counted) turns += 1
+    /** Counts one completed turn's usage directly. */
+    add,
+
+    /** Remembers the latest usage frame of the current turn. */
+    observe(usage: LiveUsageMetadata | undefined | null): void {
+      if (usage && typeof usage === 'object') pending = usage
+    },
+
+    /** Counts the last frame observed in this turn (call on turnComplete/interrupted). */
+    endTurn(): void {
+      if (pending) add(pending)
+      pending = null
     },
 
     summary(billedMinutes: number): LiveUsageSummary {
+      if (pending) {
+        add(pending)
+        pending = null
+      }
       const r = LIVE_RATES_PER_1M
       const cost =
         (input.TEXT * r.textInput +
@@ -97,6 +134,8 @@ export function createLiveUsageTracker() {
       return {
         turns,
         billedMinutes: minutes,
+        promptTokenTotal,
+        totalTokenTotal,
         inputTokens: { ...input },
         outputTokens: { ...output },
         estimatedCostUsd: round6(cost),

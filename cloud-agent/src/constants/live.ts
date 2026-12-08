@@ -7,7 +7,8 @@ export const LIVE_LOCATION = 'us-central1'
 
 // The Live API re-bills every token in the session context window on every
 // turn, so cost per minute grows with call length. A sliding window caps the
-// context that is re-billed per turn (and lifts the 15-minute audio limit).
+// context that is re-billed per turn. It does not extend the connection
+// lifetime (~10 minutes without session resumption).
 export const LIVE_CONTEXT_TRIGGER_TOKENS = 16_000
 export const LIVE_CONTEXT_TARGET_TOKENS = 8_000
 
@@ -16,7 +17,7 @@ export const LIVE_CONTEXT_TARGET_TOKENS = 8_000
 export const LIVE_RATES_PER_1M = {
   textInput: 0.75,
   audioInput: 3.0,
-  imageInput: 3.0,
+  imageInput: 1.0,
   textOutput: 4.5,
   audioOutput: 12.0,
 } as const

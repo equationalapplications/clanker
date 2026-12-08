@@ -4,8 +4,8 @@ import { getApps } from 'firebase-admin/app'
 import { services } from '../firebaseAdmin.js'
 import { eq, and } from 'drizzle-orm'
 import { z } from 'zod'
-import { GoogleGenAI } from '@google/genai'
-import type { GroundingMetadata } from '@google/genai'
+import { GoogleGenAI, Modality } from '@google/genai'
+import type { GroundingMetadata, LiveConnectConfig } from '@google/genai'
 import type { DrizzleClient } from '../db/client.js'
 import { users, characters } from '../db/schema.js'
 import { embedText } from '../db/embeddings.js'
@@ -148,6 +148,27 @@ const isGeminiLiveDebug =
   process.env.GEMINI_LIVE_DEBUG === 'true' ||
   (!process.env.K_SERVICE && process.env.NODE_ENV !== 'production')
 
+/**
+ * Tool responses carry the result plus an explicit status, so a failed tool is
+ * not read back as success. Tools report failure either as `{ error }` or as a
+ * string beginning "Failed"/"Error". Used for inline and late (pushToLive)
+ * responses alike.
+ */
+export function buildToolResponse(id: string, name: string, result: unknown) {
+  const failed =
+    (result !== null && typeof result === 'object' && 'error' in (result as object)) ||
+    (typeof result === 'string' && /^\s*(failed|error)\b/i.test(result))
+  return {
+    id,
+    name,
+    response: {
+      output: result ?? null,
+      status: failed ? 'error' : 'ok',
+      retryable: false,
+    },
+  }
+}
+
 async function defaultLiveConnect(cfg: LiveConnectCfg): Promise<GeminiSession> {
   const project = resolveProjectId()
   if (!project) throw new Error('Missing GCP project env for Gemini Live')
@@ -183,6 +204,7 @@ export async function handleLiveWsUpgrade(
   let billedMinutes = 0
   let usageLogged = false
   let usageUserId: string | null = null
+  let sessionStartedAt: number | null = null
 
   function logUsageOnce(): void {
     if (usageLogged || usageUserId === null) return
@@ -195,6 +217,10 @@ export async function handleLiveWsUpgrade(
         model: LIVE_MODEL_ID,
         userId: usageUserId,
         powerPerMinute: LIVE_SESSION_CREDIT_COST,
+        powerSpent: billedMinutes * LIVE_SESSION_CREDIT_COST,
+        durationSeconds:
+          sessionStartedAt === null ? null : Math.round((Date.now() - sessionStartedAt) / 1000),
+        note: 'estimate excludes transcription tokens',
         ...summary,
       }),
     )
@@ -269,7 +295,7 @@ export async function handleLiveWsUpgrade(
     }
 
     if (m.usageMetadata) {
-      usageTracker.add(m.usageMetadata)
+      usageTracker.observe(m.usageMetadata)
     }
 
     if (m.serverContent) {
@@ -339,8 +365,9 @@ export async function handleLiveWsUpgrade(
       }
       // Spec §7: the vault call cap is per turn. Live sessions span many turns,
       // so reset the budget (and any timeout decay) at each turn boundary.
-      if ((sc.turnComplete || sc.interrupted) && vaultDeps) {
-        resetVaultTurnState(vaultDeps)
+      if (sc.turnComplete || sc.interrupted) {
+        usageTracker.endTurn()
+        if (vaultDeps) resetVaultTurnState(vaultDeps)
       }
       if (hasGroundingData(sc.groundingMetadata as GroundingMetadata | undefined)) {
         try {
@@ -414,25 +441,9 @@ export async function handleLiveWsUpgrade(
         result = { error: err instanceof Error ? err.message : 'Tool execution failed' }
       }
 
-      // Gemini 3.8 Live expects every tool response to carry a status and a
-      // retryable flag (never a bare/empty payload).
-      const failed =
-        result !== null &&
-        typeof result === 'object' &&
-        'error' in (result as Record<string, unknown>)
       try {
         geminiSession?.sendToolResponse({
-          functionResponses: [
-            {
-              id: call.id,
-              name: call.name,
-              response: {
-                output: result ?? null,
-                status: failed ? 'error' : 'ok',
-                retryable: false,
-              },
-            },
-          ],
+          functionResponses: [buildToolResponse(call.id, call.name, result)],
         })
       } catch (err) {
         console.error('[live tools] sendToolResponse failed:', err)
@@ -617,9 +628,7 @@ export async function handleLiveWsUpgrade(
                 if (sessionOpen) {
                   try {
                     geminiSession!.sendToolResponse({
-                      functionResponses: [
-                        { id: callId, name: 'browser_action', response: { output: text } },
-                      ],
+                      functionResponses: [buildToolResponse(callId, 'browser_action', text)],
                     })
                     return
                   } catch (err) {
@@ -698,14 +707,14 @@ export async function handleLiveWsUpgrade(
             systemInstruction,
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
             tools: [{ functionDeclarations: declarations }, { googleSearch: {} }],
-            responseModalities: ['AUDIO'],
+            responseModalities: [Modality.AUDIO],
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             contextWindowCompression: {
               triggerTokens: String(LIVE_CONTEXT_TRIGGER_TOKENS),
               slidingWindow: { targetTokens: String(LIVE_CONTEXT_TARGET_TOKENS) },
             },
-          },
+          } satisfies LiveConnectConfig,
         })
       } catch {
         ws.send(
@@ -719,7 +728,21 @@ export async function handleLiveWsUpgrade(
         return
       }
 
+      // The client may have left while we were connecting. Don't start billing
+      // or keep a Gemini session open for a dead socket.
+      if (ws.readyState !== WebSocket.OPEN) {
+        try {
+          geminiSession.close()
+        } catch {
+          /* ignore */
+        }
+        geminiSession = null
+        clearAndClose()
+        return
+      }
+
       usageUserId = userId
+      sessionStartedAt = Date.now()
       billingController.start()
 
       isAuthenticated = true

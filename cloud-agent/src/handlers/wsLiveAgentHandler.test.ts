@@ -7,6 +7,7 @@ import {
   handleLiveWsUpgrade,
   makeBillingController,
   type WsLiveHandlerOptions,
+  buildToolResponse,
 } from './wsLiveAgentHandler.js'
 import { createApp, attachWebSocketRoutes, type AppOptions } from '../index.js'
 
@@ -1607,3 +1608,17 @@ test(
     }
   },
 )
+
+test('buildToolResponse marks object and string failures as errors', () => {
+  assert.equal(buildToolResponse('1', 't', { error: 'boom' }).response.status, 'error')
+  assert.equal(buildToolResponse('1', 't', 'Failed to save task').response.status, 'error')
+  assert.equal(buildToolResponse('1', 't', 'Error: no vault').response.status, 'error')
+  assert.equal(buildToolResponse('1', 't', 'Saved your note').response.status, 'ok')
+  const r = buildToolResponse('cid', 'browser_action', 'done')
+  assert.deepEqual(r, {
+    id: 'cid',
+    name: 'browser_action',
+    response: { output: 'done', status: 'ok', retryable: false },
+  })
+  assert.equal(buildToolResponse('1', 't', undefined).response.output, null)
+})

@@ -45,7 +45,7 @@ Per-action costs. Firebase text/chat paths charge **per round-trip** (a multi-to
 
 **Live voice connect gate:** a session requires a balance of **≥ 200** to start (enforced by both the client and the server). The first 200‑Power spend fires ~1 second after connect (`makeBillingController`'s grace delay) — a call ended within that grace window is free; anything longer is billed 200 Power immediately, then 200 more every 60 seconds.
 
-**Live voice model and cost controls (Dec 2026):** live voice runs on `gemini-3.8-live` in `us-central1` (`cloud-agent/src/constants/live.ts`; `gemini-live-2.5-flash-native-audio` retired Dec 13, 2026). The Live API re-bills the whole session context on every turn, so the session uses context window compression (trigger 16,000 tokens, sliding window 8,000) to cap per-turn cost. Each call logs one `[live usage] session cost` line with per-modality tokens, an estimated USD cost and cost per billed minute — use it to confirm voice stays below ~$0.08/min before lowering the price further.
+**Live voice model and cost controls (Dec 2026):** live voice runs on `gemini-3.8-live` in `us-central1` (`cloud-agent/src/constants/live.ts`; `gemini-live-2.5-flash-native-audio` retires Dec 13, 2026). The Live API re-bills the whole session context on every turn, so the session uses context window compression (trigger 16,000 tokens, sliding window 8,000) to cap per-turn cost. Each call logs one `[live usage] session cost` line with per-modality tokens, an estimated USD cost and cost per billed minute — use it to confirm voice stays below ~$0.08/min before lowering the price further.
 
 ---
 
