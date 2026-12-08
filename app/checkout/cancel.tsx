@@ -28,11 +28,16 @@ export default function CheckoutCancel() {
     const uid = await resolveCheckoutUid()
     const existing = attemptId && uid ? readCheckoutAttempts(uid)[attemptId] : undefined
 
-    // The user came back from Stripe Checkout without paying.
-    logEvent('checkout_cancelled', {
-      product_type: existing?.productType ?? 'unknown',
-      platform: 'web',
-    })
+    // The user came back from Stripe Checkout without paying. Only a still-pending
+    // attempt counts: a reload, a history revisit after paying, or a bare visit
+    // with no matching attempt must not log a cancel.
+    if (existing?.status === 'pending' && attemptId) {
+      logEvent('checkout_cancelled', {
+        product_type: existing.productType,
+        platform: 'web',
+        attempt_id: attemptId,
+      })
+    }
 
     if (attemptId && uid) {
       if (existing) {

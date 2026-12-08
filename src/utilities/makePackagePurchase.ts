@@ -36,14 +36,37 @@ const PRODUCT_PRICE_USD: Record<ActiveProductType, number> = {
 }
 
 /** GA4-style params shared by the checkout funnel events. */
-function checkoutEventParams(productType: ActiveProductType) {
+function checkoutEventParams(productType: ActiveProductType, attemptId?: string) {
   return {
     product_type: productType,
     platform: Platform.OS,
     currency: 'USD',
     value: PRODUCT_PRICE_USD[productType],
-    items: [{ item_id: productType, price: PRODUCT_PRICE_USD[productType], quantity: 1 }],
+    items: [
+      {
+        item_id: productType,
+        item_name: productType,
+        price: PRODUCT_PRICE_USD[productType],
+        quantity: 1,
+      },
+    ],
+    // Web only: joins begin_checkout to checkout_cancelled on the Stripe return page.
+    ...(attemptId ? { attempt_id: attemptId } : {}),
   }
+}
+
+/**
+ * Low-cardinality, non-identifying failure reason for analytics. Raw error
+ * messages can echo server text or product IDs, so only codes are sent.
+ */
+function checkoutErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' || typeof code === 'number') return String(code).slice(0, 40)
+  }
+  if (error instanceof Error && error.message.startsWith('No checkout URL'))
+    return 'no_checkout_url'
+  return 'unknown'
 }
 
 const CHECKOUT_SOURCE_TAB_STORAGE_KEY = 'checkout:source-tab-id'
@@ -77,11 +100,13 @@ export async function makePackagePurchase(productType: ProductType = 'monthly_20
     }
 
     const activeProductType = productType
-    eventParams = checkoutEventParams(activeProductType)
+    const isNative = Platform.OS === 'ios' || Platform.OS === 'android'
+    const attemptId = isNative ? undefined : randomUUID()
+    eventParams = checkoutEventParams(activeProductType, attemptId)
     // Fires when a buy button is tapped, before any store sheet or Stripe redirect.
     logEvent('begin_checkout', eventParams)
 
-    if (Platform.OS === 'ios' || Platform.OS === 'android') {
+    if (isNative) {
       // Native: use RevenueCat for in-app purchases
       const productIdentifier = REVENUECAT_PRODUCT_MAP[activeProductType]
       const customerInfo = await purchaseProduct(productIdentifier)
@@ -91,10 +116,9 @@ export async function makePackagePurchase(productType: ProductType = 'monthly_20
       }
       // Callers handle native post-purchase refresh for credits and subscription UI state.
       return customerInfo
-    } else if (Platform.OS === 'web') {
+    } else if (Platform.OS === 'web' && attemptId) {
       // Web: use Stripe checkout via Firebase Cloud Function
       const priceId = STRIPE_PRICE_MAP[activeProductType]
-      const attemptId = randomUUID()
       const checkoutUrlData = await purchasePackageStripe({ priceId, attemptId })
       const checkoutUrl = (checkoutUrlData as any)?.data || ''
 
@@ -137,7 +161,7 @@ export async function makePackagePurchase(productType: ProductType = 'monthly_20
     if (eventParams) {
       logEvent('checkout_failed', {
         ...eventParams,
-        error_message: error instanceof Error ? error.message.slice(0, 100) : 'unknown',
+        error_code: checkoutErrorCode(error),
       })
     }
     throw error

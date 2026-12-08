@@ -309,10 +309,30 @@ describe('Checkout success refresh behavior', () => {
     expect(mockLogEvent).toHaveBeenCalledWith('checkout_cancelled', {
       product_type: 'payg',
       platform: 'web',
+      attempt_id: 'attempt-1',
     })
   })
 
-  it('logs checkout_cancelled with unknown product when attempt is missing', async () => {
+  it('does not log checkout_cancelled when the attempt already succeeded', async () => {
+    mockUseLocalSearchParams.mockReturnValue({ attemptId: 'attempt-1' })
+    mockReadCheckoutAttempts.mockReturnValue({
+      'attempt-1': { ...baseAttempt, status: 'succeeded' },
+    })
+
+    const CheckoutCancel = require('../app/checkout/cancel').default
+
+    await act(async () => {
+      create(<CheckoutCancel />)
+    })
+
+    await act(async () => {
+      jest.advanceTimersByTime(3000)
+    })
+
+    expect(mockLogEvent).not.toHaveBeenCalled()
+  })
+
+  it('does not log checkout_cancelled when the attempt is missing', async () => {
     mockUseLocalSearchParams.mockReturnValue({ attemptId: 'missing-attempt' })
     mockReadCheckoutAttempts.mockReturnValue({})
 
@@ -326,10 +346,7 @@ describe('Checkout success refresh behavior', () => {
       jest.advanceTimersByTime(3000)
     })
 
-    expect(mockLogEvent).toHaveBeenCalledWith('checkout_cancelled', {
-      product_type: 'unknown',
-      platform: 'web',
-    })
+    expect(mockLogEvent).not.toHaveBeenCalled()
   })
 
   it('does not log checkout analytics on the success page', async () => {
