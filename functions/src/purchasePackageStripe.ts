@@ -87,19 +87,28 @@ const handler = async (
 
   // Validate per-request so missing Stripe env vars only fail this function,
   // not the entire Functions bundle (which would take down exchangeToken too).
-  const { monthly20, monthly50, creditPack } = getStripePriceIds()
+  const { monthly10, monthly20, monthly50, creditPack, starterPack } = getStripePriceIds()
   const { successUrl, cancelUrl } = getStripeCheckoutUrls()
   const STRIPE_MONTHLY_20_PRICE_ID = getRequiredValue('STRIPE_MONTHLY_20_PRICE_ID', monthly20)
   const STRIPE_MONTHLY_50_PRICE_ID = getRequiredValue('STRIPE_MONTHLY_50_PRICE_ID', monthly50)
   const STRIPE_CREDIT_PACK_PRICE_ID = getRequiredValue('STRIPE_CREDIT_PACK_PRICE_ID', creditPack)
   const STRIPE_SUCCESS_URL = getRequiredValue('STRIPE_SUCCESS_URL', successUrl)
   const STRIPE_CANCEL_URL = getRequiredValue('STRIPE_CANCEL_URL', cancelUrl)
-  const ALLOWED_PRICE_IDS = new Set([
-    STRIPE_MONTHLY_20_PRICE_ID,
-    STRIPE_MONTHLY_50_PRICE_ID,
-    STRIPE_CREDIT_PACK_PRICE_ID,
-  ])
-  const SUBSCRIPTION_PRICE_IDS = new Set([STRIPE_MONTHLY_20_PRICE_ID, STRIPE_MONTHLY_50_PRICE_ID])
+  // Plus (monthly_10) and the starter pack are optional until configured.
+  const ALLOWED_PRICE_IDS = new Set(
+    [
+      STRIPE_MONTHLY_20_PRICE_ID,
+      STRIPE_MONTHLY_50_PRICE_ID,
+      STRIPE_CREDIT_PACK_PRICE_ID,
+      monthly10,
+      starterPack,
+    ].filter((id): id is string => typeof id === 'string' && id.length > 0),
+  )
+  const SUBSCRIPTION_PRICE_IDS = new Set(
+    [STRIPE_MONTHLY_20_PRICE_ID, STRIPE_MONTHLY_50_PRICE_ID, monthly10].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    ),
+  )
 
   const data = request.data
   if (!data?.priceId || typeof data.priceId !== 'string') {
@@ -195,6 +204,11 @@ const handler = async (
     cancel_url: appendAttemptId(STRIPE_CANCEL_URL, attemptId),
     metadata,
     client_reference_id: request.auth.uid,
+    // Payment-mode charges carry no invoice; this lets charge.refunded classify
+    // a pack refund even without looking up the Checkout Session.
+    ...(mode === 'payment'
+      ? { payment_intent_data: { metadata: { ...metadata, price_id: priceId, quantity: '1' } } }
+      : {}),
   })
 
   if (!session.url) {

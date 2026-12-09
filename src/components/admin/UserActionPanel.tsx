@@ -4,7 +4,7 @@ import { Button, Card, Menu, Text, TextInput } from 'react-native-paper'
 import type { AdminPlanStatus, AdminPlanTier, AdminUserRow } from '~/types/admin'
 import { normalizeRenewalDateInput } from '~/components/admin/renewalDateValidation'
 
-const PLAN_TIERS: AdminPlanTier[] = ['free', 'monthly_20', 'monthly_50', 'payg']
+const PLAN_TIERS: AdminPlanTier[] = ['free', 'monthly_10', 'monthly_20', 'monthly_50', 'payg']
 const PLAN_STATUSES: AdminPlanStatus[] = ['active', 'cancelled', 'expired']
 
 const asWritablePlanTier = (value: AdminUserRow['planTier']): AdminPlanTier =>

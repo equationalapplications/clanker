@@ -1,4 +1,4 @@
-export type AdminPlanTier = 'free' | 'monthly_20' | 'monthly_50' | 'payg'
+export type AdminPlanTier = 'free' | 'monthly_10' | 'monthly_20' | 'monthly_50' | 'payg'
 
 export type AdminPlanStatus = 'active' | 'cancelled' | 'expired'
 

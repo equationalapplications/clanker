@@ -246,7 +246,7 @@ test(
         [user.id, `sub_sub_s1_${PERIOD_END_SECS}`],
       )
       assert.equal(grants.rowCount, 1)
-      assert.equal(grants.rows[0].delta, 30000)
+      assert.equal(grants.rows[0].delta, 40000)
       assert.equal(grants.rows[0].reason, 'subscription')
       assert.equal(grants.rows[0].transaction_type, 'subscription')
 

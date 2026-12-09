@@ -40,6 +40,7 @@ export const MIGRATION_ORDER = [
   '0030_users_proactive_push_ready.sql',
   '0031_wiki_events_forgotten_at.sql',
   '0032_wiki_hollow_existing_tombstones.sql',
+  '0033_pricing_plus_tier_and_trial.sql',
 ];
 
 /** Index of a migration in the canonical order, or -1 if untracked. */
