@@ -91,6 +91,13 @@ describe('useCurrentPlan', () => {
     expect(result.isSubscriber).toBe(true)
   })
 
+  it('treats an active Plus (monthly_10) plan as a subscriber', () => {
+    const result = renderUseCurrentPlan(makeState({ planTier: PLAN_TIERS.MONTHLY_10 }))
+
+    expect(result.tier).toBe(PLAN_TIERS.MONTHLY_10)
+    expect(result.isSubscriber).toBe(true)
+  })
+
   it('marks users with free tier as non-subscribers', () => {
     const result = renderUseCurrentPlan(makeState({ planTier: PLAN_TIERS.FREE }))
 

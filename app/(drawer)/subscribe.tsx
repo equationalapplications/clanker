@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router'
+import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useNavigation } from 'expo-router/react-navigation'
 import React, { useState } from 'react'
 import { logEvent } from '~/services/analyticsService'
@@ -13,13 +13,21 @@ import { makePackagePurchase, type ProductType } from '~/utilities/makePackagePu
 import { restorePurchases } from '~/config/revenueCatConfig'
 import { APPLE_EULA_URL } from '~/config/constants'
 import { usePowerBalance } from '~/hooks/usePowerBalance'
+import { usePowerOffers } from '~/hooks/usePowerOffers'
+import PowerOfferList from '~/components/PowerOfferList'
+import DailyPowerClaim from '~/components/DailyPowerClaim'
+import { getPowerOffers, type OfferProductType } from '~/config/powerOfferCatalog'
+import { PRICING_COPY } from '~/config/pricingCopy'
 
 export default function SubscribeScreen() {
   const router = useRouter()
   const navigation = useNavigation()
   const refreshBootstrap = useBootstrapRefresh()
+  // Lets the web checkout callback (declared before usePowerOffers) refresh offers.
+  const refreshOffersRef = React.useRef<() => Promise<void>>(async () => {})
   const handleWebCheckoutSucceeded = React.useCallback(() => {
     refreshBootstrap('purchase')
+    void refreshOffersRef.current()
   }, [refreshBootstrap])
   const {
     locks: webCheckoutLocks,
@@ -40,16 +48,51 @@ export default function SubscribeScreen() {
   }, [])
 
   const { totalPower } = usePowerBalance()
-  const [inFlightAction, setInFlightAction] = useState<'monthly_20' | 'payg' | 'restore' | null>(
-    null,
-  )
+  const params = useLocalSearchParams<{ character?: string | string[] }>()
+  const characterName = (Array.isArray(params.character) ? params.character[0] : params.character)
+    ?.trim()
+    .slice(0, 40)
+  const {
+    trial,
+    firstPurchaseBonus,
+    isClaiming,
+    claimDaily,
+    refresh: refreshOffers,
+  } = usePowerOffers({ enabled: PRICING_COPY.showTrialAndBonus && !isPremium })
+  React.useEffect(() => {
+    refreshOffersRef.current = refreshOffers
+  }, [refreshOffers])
+  const offers = getPowerOffers({ isPremium })
+  const [inFlightAction, setInFlightAction] = useState<OfferProductType | 'restore' | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  const handlePurchase = async (productType: Extract<ProductType, 'monthly_20' | 'payg'>) => {
+  const handleClaimDaily = async () => {
+    try {
+      const amount = await claimDaily()
+      if (amount > 0) refreshBootstrap('manual')
+    } catch (e) {
+      console.error('Daily Power claim failed:', e)
+      setErrorMessage('Could not claim free Power. Please try again.')
+    }
+  }
+
+  const headline = isPremium
+    ? 'Your Power Plan'
+    : characterName
+      ? `${characterName} is waiting for your reply`
+      : 'Keep the conversation going'
+  const subline = isPremium
+    ? `You have ${totalPower.toLocaleString()} Power. Your plan refills every month.`
+    : totalPower <= 0
+      ? "You're out of Power. Top up and pick up right where you left off."
+      : `You have ${totalPower.toLocaleString()} Power. Top up anytime.`
+
+  const handlePurchase = async (productType: Extract<ProductType, OfferProductType>) => {
     setInFlightAction(productType)
     try {
       await makePackagePurchase(productType)
       refreshBootstrap('purchase')
+      void refreshOffers()
     } catch (e) {
       console.error('Purchase failed:', e)
       setErrorMessage('Purchase failed. Please try again.')
@@ -94,52 +137,46 @@ export default function SubscribeScreen() {
           <Card.Content>
             <View style={styles.statusSection}>
               <Text variant="headlineMedium" style={styles.title}>
-                {isPremium ? 'Monthly Power Plan' : 'Choose Your Power'}
+                {headline}
               </Text>
 
               <View style={styles.creditsStatus}>
                 <Text variant="bodyLarge" style={styles.statusText}>
-                  {isPremium
-                    ? '30,000 Power, refills every month. Power expires at the end of each billing cycle.'
-                    : `Current Power: ${totalPower.toLocaleString()}`}
+                  {subline}
                 </Text>
                 <Text variant="bodyMedium" style={styles.description}>
-                  Power powers chat, voice, images, and more. Purchase more anytime.
+                  Power runs every reply, voice call and image.
                 </Text>
               </View>
             </View>
           </Card.Content>
         </Card>
 
+        {!isPremium && (
+          <DailyPowerClaim trial={trial} isClaiming={isClaiming} onClaim={handleClaimDaily} />
+        )}
+
         {Platform.OS === 'web' ? (
           <CreditsDisplay
+            isPremium={isPremium}
+            firstPurchaseMultiplier={
+              firstPurchaseBonus?.eligible ? firstPurchaseBonus.multiplier : null
+            }
             webCheckoutLocks={webCheckoutLocks}
             expiredMessage={expiredMessage}
             onDismissExpiredMessage={clearExpiredMessage}
           />
         ) : (
           <View style={styles.buttonContainer}>
-            {!isPremium && (
-              <Button
-                testID="subscribe-monthly"
-                mode="contained"
-                onPress={() => handlePurchase('monthly_20')}
-                disabled={inFlightAction !== null}
-                loading={inFlightAction === 'monthly_20'}
-                style={[styles.actionButton, { marginBottom: 12 }]}
-              >
-                30,000 Power / month · $20
-              </Button>
-            )}
-            <Button
-              mode="outlined"
-              onPress={() => handlePurchase('payg')}
-              disabled={inFlightAction !== null}
-              loading={inFlightAction === 'payg'}
-              style={styles.actionButton}
-            >
-              10,000 Power · $10
-            </Button>
+            <PowerOfferList
+              offers={offers}
+              onPurchase={(productType) => void handlePurchase(productType)}
+              loadingProduct={inFlightAction === 'restore' ? null : inFlightAction}
+              isDisabled={() => inFlightAction !== null}
+              firstPurchaseMultiplier={
+                firstPurchaseBonus?.eligible ? firstPurchaseBonus.multiplier : null
+              }
+            />
             <Button
               mode="text"
               onPress={handleRestore}
@@ -220,7 +257,7 @@ export default function SubscribeScreen() {
                 • Document conversion — 200 Power
               </Text>
               <Text variant="bodyMedium" style={styles.pricingRow}>
-                • Voice session — 200 / min
+                • Live voice — 200 Power / min
               </Text>
               <Text variant="bodyMedium" style={styles.pricingRow}>
                 • Agent turns — 100 Power / loop
@@ -235,13 +272,16 @@ export default function SubscribeScreen() {
               Plan Comparison
             </Text>
             <View style={styles.featuresList}>
-              <Text variant="bodyMedium">• Free Tier — 5,000 Power</Text>
-              <Text variant="bodyMedium">
-                • Monthly Plan — 30,000 Power for $20, refills monthly
-              </Text>
-              <Text variant="bodyMedium">
-                • One-time Pack — 10,000 Power for $10, valid 31 days
-              </Text>
+              <Text variant="bodyMedium">{`• ${PRICING_COPY.freeLine}`}</Text>
+              {offers.map((offer) => (
+                <Text variant="bodyMedium" key={offer.productType}>
+                  {`• ${offer.name} — ${offer.power.toLocaleString()} Power for ${offer.price}${
+                    offer.kind === 'subscription'
+                      ? ', refills monthly'
+                      : `, lasts ${PRICING_COPY.packValidity}`
+                  }`}
+                </Text>
+              ))}
             </View>
           </Card.Content>
         </Card>

@@ -1,5 +1,6 @@
 import { Linking, Platform, ScrollView, StyleSheet, View } from 'react-native'
 import { Button, Card, Divider, Text } from 'react-native-paper'
+import { PRICING_COPY } from '~/config/pricingCopy'
 
 const SUPPORT_EMAIL = 'info@equationalapplications.com'
 
@@ -71,7 +72,8 @@ export default function Support() {
             Power is what you use in Clanker. Chat replies, image generation, live voice, cloud
             character saves/sync, document ingestion, and memory writes/heals all use Power. The
             Power meter at the top of the app shows how much you have left. The monthly plan refills
-            your Power every billing cycle, and one-time packs add Power that lasts 31 days.
+            your Power every billing cycle, and one-time packs add Power that lasts{' '}
+            {PRICING_COPY.packValidity}.
           </Text>
 
           <Text variant="titleSmall" style={styles.question}>
@@ -79,9 +81,10 @@ export default function Support() {
           </Text>
           <Text variant="bodyMedium" style={styles.bodyText}>
             Two options:
-            {'\n'}• Monthly plan ($20/month): 30,000 Power, refills automatically every billing
-            cycle
-            {'\n'}• One-time pack ($10): 10,000 Power, valid for 31 days
+            {'\n'}• Monthly plan ($20/month): {PRICING_COPY.proPower.toLocaleString('en-US')} Power,
+            refills automatically every billing cycle
+            {'\n'}• One-time pack ($10): {PRICING_COPY.packPower.toLocaleString('en-US')} Power,
+            valid for {PRICING_COPY.packValidity}
             {'\n'}Purchase from the Subscribe screen in the app.
           </Text>
 
@@ -89,9 +92,10 @@ export default function Support() {
             Does Power expire?
           </Text>
           <Text variant="bodyMedium" style={styles.bodyText}>
-            • Free signup Power (5,000): never expires
+            • Free signup Power ({PRICING_COPY.signupPower.toLocaleString('en-US')} for new
+            accounts): never expires
             {'\n'}• Monthly plan Power: expires at the end of each billing cycle, when it refills
-            {'\n'}• One-time pack Power: expires 31 days after purchase
+            {'\n'}• One-time pack Power: expires {PRICING_COPY.packValidity} after purchase
             {'\n'}Your current Power is shown on the Subscribe screen.
           </Text>
 
@@ -99,8 +103,8 @@ export default function Support() {
             What happened to the unlimited plan?
           </Text>
           <Text variant="bodyMedium" style={styles.bodyText}>
-            The unlimited plan has been retired. Monthly subscribers now receive 30,000 Power per
-            billing cycle. Your existing Power is unaffected.
+            The unlimited plan has been retired. Monthly subscribers now receive Power each billing
+            cycle. Your existing Power is unaffected.
           </Text>
 
           <Divider style={styles.divider} />

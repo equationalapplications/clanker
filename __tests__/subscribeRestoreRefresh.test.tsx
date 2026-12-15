@@ -57,6 +57,17 @@ jest.mock('react-native-paper', () => {
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn() }),
+  useLocalSearchParams: () => ({}),
+}))
+
+jest.mock('~/hooks/usePowerOffers', () => ({
+  usePowerOffers: () => ({
+    refresh: jest.fn(async () => {}),
+    trial: null,
+    firstPurchaseBonus: null,
+    isClaiming: false,
+    claimDaily: jest.fn(async () => 0),
+  }),
 }))
 
 jest.mock('expo-router/react-navigation', () => ({

@@ -39,7 +39,10 @@ export function useCurrentPlan(): CurrentPlan {
       : null
 
   const isSubscriber =
-    isActive && (tier === PLAN_TIERS.MONTHLY_20 || tier === PLAN_TIERS.MONTHLY_50)
+    isActive &&
+    (tier === PLAN_TIERS.MONTHLY_10 ||
+      tier === PLAN_TIERS.MONTHLY_20 ||
+      tier === PLAN_TIERS.MONTHLY_50)
 
   return { tier, isSubscriber, isLoading, remainingCredits }
 }
