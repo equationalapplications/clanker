@@ -22,7 +22,7 @@ void services.auth
 
 const DEFAULT_RESET_CREDITS = 5000
 const MAX_SAFE_DB_CREDITS = 2_147_483_647
-const ALLOWED_PLAN_TIERS = new Set(['free', 'monthly_20', 'monthly_50', 'payg'])
+const ALLOWED_PLAN_TIERS = new Set(['free', 'monthly_10', 'monthly_20', 'monthly_50', 'payg'])
 const ALLOWED_PLAN_STATUS = new Set(['active', 'cancelled', 'expired'])
 
 interface AdminListUsersData {
@@ -100,9 +100,11 @@ function parseRenewalDate(value: unknown): Date | null {
   return parsedDate
 }
 
-function normalizePlanTier(value: unknown): 'free' | 'monthly_20' | 'monthly_50' | 'payg' {
+function normalizePlanTier(
+  value: unknown,
+): 'free' | 'monthly_10' | 'monthly_20' | 'monthly_50' | 'payg' {
   if (typeof value === 'string' && ALLOWED_PLAN_TIERS.has(value)) {
-    return value as 'free' | 'monthly_20' | 'monthly_50' | 'payg'
+    return value as 'free' | 'monthly_10' | 'monthly_20' | 'monthly_50' | 'payg'
   }
   return 'free'
 }

@@ -3,6 +3,11 @@ import { defineString } from 'firebase-functions/params'
 const STRIPE_MONTHLY_20_PRICE_ID_PARAM = defineString('STRIPE_MONTHLY_20_PRICE_ID')
 const STRIPE_MONTHLY_50_PRICE_ID_PARAM = defineString('STRIPE_MONTHLY_50_PRICE_ID')
 const STRIPE_CREDIT_PACK_PRICE_ID_PARAM = defineString('STRIPE_CREDIT_PACK_PRICE_ID')
+// Optional until the Plus tier and starter pack prices exist in Stripe.
+const STRIPE_MONTHLY_10_PRICE_ID_PARAM = defineString('STRIPE_MONTHLY_10_PRICE_ID', { default: '' })
+const STRIPE_STARTER_PACK_PRICE_ID_PARAM = defineString('STRIPE_STARTER_PACK_PRICE_ID', {
+  default: '',
+})
 const STRIPE_SUCCESS_URL_PARAM = defineString('STRIPE_SUCCESS_URL')
 const STRIPE_CANCEL_URL_PARAM = defineString('STRIPE_CANCEL_URL')
 
@@ -25,11 +30,15 @@ function readParamOrEnv(param: { value: () => string }, envName: string): string
 }
 
 export function getStripePriceIds(): {
+  monthly10?: string
   monthly20?: string
   monthly50?: string
   creditPack?: string
+  starterPack?: string
 } {
   return {
+    monthly10: readParamOrEnv(STRIPE_MONTHLY_10_PRICE_ID_PARAM, 'STRIPE_MONTHLY_10_PRICE_ID'),
+    starterPack: readParamOrEnv(STRIPE_STARTER_PACK_PRICE_ID_PARAM, 'STRIPE_STARTER_PACK_PRICE_ID'),
     monthly20: readParamOrEnv(STRIPE_MONTHLY_20_PRICE_ID_PARAM, 'STRIPE_MONTHLY_20_PRICE_ID'),
     monthly50: readParamOrEnv(STRIPE_MONTHLY_50_PRICE_ID_PARAM, 'STRIPE_MONTHLY_50_PRICE_ID'),
     creditPack: readParamOrEnv(STRIPE_CREDIT_PACK_PRICE_ID_PARAM, 'STRIPE_CREDIT_PACK_PRICE_ID'),

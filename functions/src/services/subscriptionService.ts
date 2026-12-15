@@ -8,7 +8,7 @@ const SIGNUP_CREDIT_REFERENCE_ID = 'signup'
 
 export interface UpsertSubscriptionParams {
   userId: string
-  planTier: 'free' | 'monthly_20' | 'monthly_50' | 'payg'
+  planTier: 'free' | 'monthly_10' | 'monthly_20' | 'monthly_50' | 'payg'
   planStatus: 'active' | 'cancelled' | 'expired'
   currentCredits?: number
   stripeSubscriptionId?: string | null

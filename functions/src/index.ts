@@ -57,3 +57,5 @@ export { registerExpoPushToken } from './registerExpoPushToken.js'
 export { fetchProactiveMessages, markProactiveRead } from './proactiveMessages.js'
 
 export { scheduleWakeup } from './scheduleWakeup.js'
+
+export { powerOffers } from './powerOffers.js'

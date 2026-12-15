@@ -30,7 +30,13 @@ type PendingAction =
   | { type: 'resetUser'; userId: string }
   | { type: 'deleteUser'; userId: string }
 
-const PLAN_TIER_FILTER_OPTIONS: AdminPlanTier[] = ['free', 'monthly_20', 'monthly_50', 'payg']
+const PLAN_TIER_FILTER_OPTIONS: AdminPlanTier[] = [
+  'free',
+  'monthly_10',
+  'monthly_20',
+  'monthly_50',
+  'payg',
+]
 const PLAN_STATUS_FILTER_OPTIONS: AdminPlanStatus[] = ['active', 'cancelled', 'expired']
 
 const isAdminPlanTier = (value: string): value is AdminPlanTier =>
@@ -277,12 +283,12 @@ export default function AdminDashboardScreen() {
                 setPlanTierFilter(value)
                 setPage(1)
               }}
-              placeholder="free, monthly_20, monthly_50, payg"
+              placeholder="free, monthly_10, monthly_20, monthly_50, payg"
             />
             {isPlanTierFilterInvalid ? (
               <Text style={[styles.filtersHint, { color: palette.subduedText }]}>
-                Plan tier must be one of: free, monthly_20, monthly_50, payg. Current input is
-                ignored until valid.
+                Plan tier must be one of: free, monthly_10, monthly_20, monthly_50, payg. Current
+                input is ignored until valid.
               </Text>
             ) : null}
             <TextInput

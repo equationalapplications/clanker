@@ -9,11 +9,31 @@ Power and subscriptions are shared across platforms. Web uses Stripe for payment
 
 ### Power Model Reference
 
-| Grant type           | Power amount | Expiry                |
-| -------------------- | ------------ | --------------------- |
-| Free signup          | 5 000        | Never                 |
-| Monthly subscription | 30 000/cycle | End of billing cycle  |
-| One-time pack        | 10 000       | 31 days from purchase |
+| Grant type                       | Power amount           | Expiry                       |
+| -------------------------------- | ---------------------- | ---------------------------- |
+| Free signup                      | 2 500                  | Never                        |
+| Free trial daily claim           | 250/day, first 10 days | Never (unclaimed days lapse) |
+| Plus subscription (`monthly_10`) | 15 000/cycle           | End of billing cycle         |
+| Pro subscription (`monthly_20`)  | 40 000/cycle           | End of billing cycle         |
+| Starter pack                     | 4 000                  | 12 months from purchase      |
+| Power pack                       | 10 000                 | 12 months from purchase      |
+
+**First-purchase bonus:** a user's first paid grant (pack, or the first subscription cycle) is
+doubled (`FIRST_PURCHASE_MULTIPLIER`). Webhooks call `creditService.grantPaidCredits`, which
+decides the bonus and inserts the grant in one transaction under a lock on the user's
+`subscriptions` row, so concurrent first purchases can't both be doubled. A retry returns the
+stored amount; lookup errors throw so the provider retries. Refunds on both providers claw back
+the Power actually granted (bonus included), pro-rata for partial refunds. Stripe pack charges
+from Checkout carry no invoice, so the refund handler finds the Checkout Session by payment
+intent (new sessions also set `payment_intent_data.metadata.price_id`). A refunded Stripe
+subscription cycle is cancelled and its cycle Power clawed back.
+
+**Free trial:** accounts created after migration `0033` get 2 500 Power at signup plus a 250-Power
+claim per day on days 0–9 (`powerOffers` callable with `{ claimDaily: true }`; rows use reason
+`trial_daily`, reference `trial_day_<n>`). Worst case stays 5 000 free Power per user. Older
+accounts (5 000-Power signup grant) are not eligible.
+
+Values live in `functions/src/constants/credits.ts`.
 
 ### Refunds
 
@@ -68,7 +88,7 @@ See **[Browser Bridge](browser-bridge.md)** for the full billing and lifecycle c
 
 ## First Login Power
 
-New users receive **5 000 Power** upon their first login, seeded by the Cloud SQL bootstrap flow.
+New users receive **5 000 Power** upon their first login, seeded by the Cloud SQL bootstrap flow.
 
 ### How it works
 
@@ -108,14 +128,14 @@ The meter on the app header shows a fraction of **available / grantedTotal**. `g
 
 ### Event → Action Mapping
 
-| Stripe Event                                       | Action                                                                                                                                          |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `checkout.session.completed` (subscription)        | Grant 30 000 Power expiring at `current_period_end`; expire old subscription Power                                                              |
-| `checkout.session.completed` (credit pack)         | Grant 10 000 Power expiring 31 days from now                                                                                                    |
-| `customer.subscription.updated` (renewal)          | Grant 30 000 Power expiring at `current_period_end` (referenceId = `sub_${sub.id}_${periodEnd}` for idempotency); expire old subscription Power |
-| `invoice.payment_succeeded` (credit pack fallback) | Grant 10 000 Power expiring 31 days from now                                                                                                    |
-| `charge.refunded`                                  | Deduct Power, prorated by `amount_refunded / amount` for partial refunds                                                                        |
-| `customer.subscription.deleted`                    | No Power action — Power expires naturally at `expires_at`                                                                                       |
+| Stripe Event                                | Action                                                                                                                                              |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkout.session.completed` (subscription) | Grant the tier's Power (Plus 15 000 / Pro 40 000, doubled on a first purchase) expiring at `current_period_end`; expire old subscription Power      |
+| `checkout.session.completed` (pack)         | Grant pack Power (pack 10 000 / starter 4 000 × quantity, doubled on a first purchase) expiring 12 months from now                                  |
+| `customer.subscription.updated` (renewal)   | Grant the tier's Power expiring at `current_period_end` (referenceId = `sub_${sub.id}_${periodEnd}` for idempotency); expire old subscription Power |
+| `invoice.payment_succeeded` (pack fallback) | Grant pack Power expiring 12 months from now                                                                                                        |
+| `charge.refunded`                           | Deduct Power, prorated by `amount_refunded / amount` for partial refunds                                                                            |
+| `customer.subscription.deleted`             | No Power action — Power expires naturally at `expires_at`                                                                                           |
 
 **Idempotency guard must run before expiring old Power or performing any other DB writes. Guard first, write second.**
 
@@ -126,9 +146,11 @@ All Stripe events are deduped via a `processed_stripe_events(event_id)` table ch
 Configure via Stripe price ID environment variables consumed by `functions/src/runtimeConfig.ts` and `functions/src/stripeWebhook.ts`:
 
 ```dotenv
-STRIPE_MONTHLY_20_PRICE_ID=price_TODO_monthly_20
+STRIPE_MONTHLY_10_PRICE_ID=price_TODO_monthly_10      # Plus $9.99/month (optional until created)
+STRIPE_MONTHLY_20_PRICE_ID=price_TODO_monthly_20      # Pro $19.99/month
 STRIPE_MONTHLY_50_PRICE_ID=price_TODO_monthly_50
-STRIPE_CREDIT_PACK_PRICE_ID=price_TODO_credit_pack
+STRIPE_CREDIT_PACK_PRICE_ID=price_TODO_credit_pack    # $9.99 / 10,000 Power
+STRIPE_STARTER_PACK_PRICE_ID=price_TODO_starter_pack  # $4.99 / 4,000 Power (optional until created)
 ```
 
 ---
@@ -151,6 +173,8 @@ RevenueCat sends an `Authorization: Bearer <secret>` header. The handler verifie
 | `NON_RENEWING_PURCHASE`                           | Credit pack → add Power.                                                                                                                          |
 | `CANCELLATION`                                    | Known subscription → keep `plan_status = 'active'` with auto-renew off. Unknown → fall back to `plan_tier = 'free'`, `plan_status = 'cancelled'`. |
 | `EXPIRATION`                                      | Upsert `plan_tier = 'free'`, `plan_status = 'expired'`.                                                                                           |
+
+RevenueCat product IDs: `monthly_10_subscription` (Plus; Android base plan `monthly-usd-10`), `monthly_20_subscription` (Pro), `credit_100` / `credit_pack_100` (pack, iOS / Android) and `power_starter_4000` (starter, both stores).
 
 "Auto-renew off" above is now a real column (`cancel_at_period_end = true`), not just a description — see Subscription Ownership & Auto-Renew.
 

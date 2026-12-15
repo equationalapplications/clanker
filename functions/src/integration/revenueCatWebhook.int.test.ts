@@ -85,7 +85,7 @@ const makeRcDeps = () => {
     // Mirrors defaultDeps :148-157 (renewalAt → billingCycleEnd).
     upsertSubscription: async (p: {
       userId: string
-      planTier: 'free' | 'monthly_20' | 'monthly_50' | 'payg'
+      planTier: 'free' | 'monthly_10' | 'monthly_20' | 'monthly_50' | 'payg'
       planStatus: 'active' | 'cancelled' | 'expired'
       renewalAt?: Date | null
       subscriptionProvider?: 'stripe' | 'revenuecat' | null
@@ -183,7 +183,7 @@ test(
       [user.id, `rc_r1_txn_${EXP_MS}`],
     )
     assert.equal(grant.rowCount, 1)
-    assert.equal(grant.rows[0].delta, 30000)
+    assert.equal(grant.rows[0].delta, 40000)
     assert.equal(grant.rows[0].reason, 'subscription')
 
     assert.equal(purchaseCalls.length, 1)
