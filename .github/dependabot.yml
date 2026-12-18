@@ -105,6 +105,12 @@ updates:
       # runs ESLint 10 fine.
       - dependency-name: 'eslint'
         versions: ['>=10']
+      # react-native-purchases 12 drops CocoaPods in favor of iOS Swift Package
+      # Manager, which our Expo prebuild pipeline does not use yet -- a 12.x PR
+      # would break iOS builds (#1017, closed). 11.x patches stay open. Remove
+      # this rule when the SPM migration in #1030 lands.
+      - dependency-name: 'react-native-purchases'
+        versions: ['>=12']
 
   - package-ecosystem: npm
     directory: '/functions'
