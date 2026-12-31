@@ -26,7 +26,7 @@
     "express-rate-limit": "^8.7.3",
     "firebase-admin": "^14.5.1",
     "pg": "^8.23.1",
-    "ws": "^8.22.2",
+    "ws": "^8.23.4",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -41,12 +41,12 @@
     "typescript": "^6.0.3"
   },
   "overrides": {
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.7",
     "brace-expansion@2.1.4": "^2.1.7",
     "brace-expansion@5.0.9": "^5.0.12",
     "uuid": "^11.1.1",
     "adm-zip": "^0.6.1",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "@opentelemetry/core": "^2.8.0",
     "@tootallnate/once": "^2.0.1",
     "sqlite3": {
